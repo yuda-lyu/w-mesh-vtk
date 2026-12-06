@@ -23,6 +23,7 @@ npm i w-mesh-vtk
 ```alias
 尚待開發
 ```
+`readVtk` is not implemented yet: it always rejects with `Error('readVtk is not implemented')`.
 
 #### Example for write:
 > **Link:** [[dev source code](https://github.com/yuda-lyu/w-mesh-vtk/blob/master/g-write.mjs)]
@@ -52,3 +53,16 @@ wmv.writeVtk(m, fpOut)
         console.log(err)
     })
 ```
+
+## Breaking changes
+Valid input made of numbers is written byte for byte as before (the full sample mesh of 630972 nodes and 516319 elements is checked against its reference `.vtk`); numeric strings are now written as the numbers they denote (for example `' 12 '` as `12`). Invalid input that used to be written silently, or to fail half way, is now rejected before any file is created.
+
+* `writeVtk` validates everything before opening any file (all meshes of an array, then the output path). An invalid input rejects with an `Error` whose message holds only the parameter name, the index and the kind (never the value), for example `invalid mnes[0].nodes[3].x: must be a valid number` (the three existing messages `mnes is not an effective object or array`, `nodes is not an effective array` and `eles is not an effective array` are unchanged):
+  * `x`, `y`, `z` of every node must be a valid number (a number, or a decimal numeric string, which is written as the number it denotes). `null`, `NaN`, `Infinity`, non-numeric strings, booleans, objects and a missing key are rejected. Before, `null` made the field disappear from the line and a missing key was written as `0`.
+  * `mat` and `type` of a node are written as `0` when missing; when given they must be integers (`null`, `NaN`, fractions, non-numeric strings are rejected).
+  * `nodes` of every element must be an array of exactly 8 node numbers, each an integer from 1 to the number of nodes. Before, a missing `nodes` was written as `8 ` and reported as success.
+  * `name`: a missing, empty or non-string `name` now falls back to the 1-based index of the mesh (before, `invalid name` was thrown although the fallback had been computed). With one mesh, `name` is only written to the header line and must not contain control characters (a line break would corrupt the header). With several meshes, `name` becomes part of the output file name (`<fpOut name>_<name>.<ext>`) and must be a single file name (no path separators, `.`/`..`, control characters or `<>:"|?*`, no trailing dot or space, no Windows reserved device name), so a name such as `../x` can no longer write outside the output folder (a name with a NUL character is reported as `invalid mnes[1].name: must not contain a NUL character`); two meshes may not resolve to the same output file (names that differ only by case count as the same on Windows and macOS), nor to an existing folder.
+  * `fpOut` must be a non-empty string that is not an existing folder and does not end with a path separator.
+* Each file is replaced as a whole: it is written to a temporary file in the same folder (`<file>.<id>.tmp`), which replaces the target only after it has been written completely and closed. On any failure the temporary file is removed and the previous target is left as it was, so no half-written file remains. A target that is a link (symbolic link, junction) cannot be replaced and is rejected (before, the write went through the link). With several meshes each file is replaced on its own.
+* `readVtk` (not implemented) now rejects with `Error('readVtk is not implemented')`; before, it printed a message to the console and resolved `null`.
+* The `Promise` of `writeVtk` still resolves `undefined`; I/O failures still reject with the error text of the file-system helpers.

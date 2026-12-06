@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WMeshVtk">WMeshVtk</a></li><li><a href="global.html#readVtk">readVtk</a></li><li><a href="global.html#writeVtkCore">writeVtkCore</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WMeshVtk">WMeshVtk</a></li><li><a href="global.html#readVtk">readVtk</a></li><li><a href="global.html#writeVtk">writeVtk</a></li></ul>
     
 </nav>
 
@@ -140,7 +140,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WMeshVtk.mjs.html">WMeshVtk.mjs</a>, <a href="WMeshVtk.mjs.html#line278">line 278</a>
+        <a href="WMeshVtk.mjs.html">WMeshVtk.mjs</a>, <a href="WMeshVtk.mjs.html#line431">line 431</a>
     </li></ul></dd>
     
 
@@ -206,7 +206,7 @@
 
     
 
-    <h4 class="name" id="readVtk"><span class="type-signature type-signature-async">(async) </span>readVtk<span class="signature">(fp)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
+    <h4 class="name" id="readVtk"><span class="type-signature type-signature-async">(async) </span>readVtk<span class="signature">(fpDat, name<span class="signature-attributes">opt</span>, fpOut<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
 
@@ -216,13 +216,14 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>讀取Vtk的ASCII檔</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>讀取Vtk的ASCII檔(尚待開發)</p>
+<p>本函數尚未實作，不讀檔、不輸出至console，一律reject Error('readVtk is not implemented')，不以resolve(null)假裝讀取成功</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WMeshVtk.mjs.html">WMeshVtk.mjs</a>, <a href="WMeshVtk.mjs.html#line26">line 26</a>
+        <a href="WMeshVtk.mjs.html">WMeshVtk.mjs</a>, <a href="WMeshVtk.mjs.html#line51">line 51</a>
     </li></ul></dd>
     
 
@@ -267,6 +268,11 @@
 
 
 
+    <h5 class="h5-examples">Example</h5>
+    
+    <pre class="prettyprint"><code>wmv.readVtk('{path of file}')    .catch((err) => {        console.log(err.message)        // => readVtk is not implemented    })</code></pre>
+
+
 
 
     <h5 class="h5-parameters">Parameters:</h5>
@@ -282,6 +288,8 @@
         <th>Type</th>
 
         
+        <th>Attributes</th>
+        
 
         
 
@@ -294,7 +302,7 @@
 
         <tr>
             
-                <td class="name"><code>fp</code></td>
+                <td class="name"><code>fpDat</code></td>
             
 
             <td class="type">
@@ -308,10 +316,86 @@
             </td>
 
             
+                <td class="attributes">
+                
+
+                
+
+                
+                </td>
+            
 
             
 
-            <td class="description last"><p>輸入檔案位置字串</p></td>
+            <td class="description last"><p>輸入檔案位置字串(尚待開發，目前不使用)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>name</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>輸入名稱字串(尚待開發，目前不使用)</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>fpOut</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+
+            <td class="description last"><p>輸入輸出檔案位置字串(尚待開發，目前不使用)</p></td>
         </tr>
 
     
@@ -337,7 +421,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve回傳ltdt(各數據列為物件陣列)，reject回傳錯誤訊息</p>
+    <p>回傳Promise，一律reject Error('readVtk is not implemented')</p>
 </div>
 
 
@@ -364,7 +448,7 @@
 
     
 
-    <h4 class="name" id="writeVtkCore"><span class="type-signature type-signature-async">(async) </span>writeVtkCore<span class="signature">(mnes, fpOut, opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
+    <h4 class="name" id="writeVtk"><span class="type-signature type-signature-async">(async) </span>writeVtk<span class="signature">(mnes, fpOut)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
 
@@ -374,13 +458,23 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>輸出數據至Vtk檔案</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>輸出數據至Vtk檔案</p>
+<p>全部檢測(含各mne之名稱、nodes與eles內容及輸出檔案路徑)先於開檔，無效即throw Error(reject)，不建立任何檔案，錯誤訊息只帶參數名、索引與種類，不回顯輸入值：
+(1)mnes須為有效物件或陣列，訊息'mnes is not an effective object or array'，其內各物件之nodes與eles須為有效陣列，訊息'nodes is not an effective array'、'eles is not an effective array'
+(2)fpOut須為非空字串且不含NUL，不得為既存資料夾或以'/'、''結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a file path'
+(3)各node之x、y、z須為有效數字(數字或十進位數字字串，去頭尾空白後轉為數字再寫出；缺漏、null、NaN、Infinity、非數字字串、布林、物件等無效，缺漏不以0取代)，訊息'invalid mnes[i].nodes[j].x: must be a valid number'
+(4)各node之mat、type缺漏(undefined)時寫入0，有給則須為整數(整數字串轉為整數再寫出)，訊息'invalid mnes[i].nodes[j].mat: must be an integer'
+(5)各ele之nodes須為8個節點編號之陣列(缺漏或個數不符無效)，各節點編號須為1至節點數之整數(整數字串亦可)，訊息'invalid mnes[i].eles[j].nodes: must be an array of 8 node numbers'、'invalid mnes[i].eles[j].nodes[k]: must be a node number (an integer from 1 to the number of nodes)'
+(6)name缺漏、為空字串或非字串時，改用mnes內1開頭之序號字串(如第2個為'2')；輸入單個物件(或陣列只有1個物件)時，name只寫入標頭列，不得含控制字元(含換行)，訊息'invalid mnes[i].name: must be a single-line string without control characters'；輸入多個物件時，name用於輸出檔名，須為單一檔名(不含路徑分隔字元、'.'與'..'、控制字元與&lt;&gt;:&quot;|?*，結尾非點或空白，非Windows保留裝置名，同wsemi之chkPath之segment規則)，訊息'invalid mnes[i].name: must be a single file or folder name (...)'(含NUL字元者為'invalid mnes[i].name: must not contain a NUL character')，且各輸出檔(Windows與macOS不分大小寫)不得相同，訊息'invalid mnes[i].name: must be unique among the output files'，輸出檔亦不得為既存資料夾，訊息'invalid mnes[i].name: must not match an existing folder'</p>
+<p>輸入單個物件(或陣列只有1個物件)時寫入fpOut；輸入多個物件時，第i個寫入「fpOut之資料夾/fpOut之檔名(不含副檔名)_name.副檔名」</p>
+<p>各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名為「輸出檔名.隨機碼.tmp」)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留</p>
+<p>寫入(I/O)失敗時reject，其值為wsemi之fs系函數之錯誤說明字串(不帶輸入值)；檢測失敗時reject Error</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WMeshVtk.mjs.html">WMeshVtk.mjs</a>, <a href="WMeshVtk.mjs.html#line58">line 58</a>
+        <a href="WMeshVtk.mjs.html">WMeshVtk.mjs</a>, <a href="WMeshVtk.mjs.html#line351">line 351</a>
     </li></ul></dd>
     
 
@@ -445,11 +539,7 @@
         <th>Type</th>
 
         
-        <th>Attributes</th>
-        
 
-        
-        <th>Default</th>
         
 
         <th class="last">Description</th>
@@ -478,22 +568,10 @@
             </td>
 
             
-                <td class="attributes">
-                
-
-                
-
-                
-                </td>
-            
 
             
-                <td class="default">
-                
-                </td>
-            
 
-            <td class="description last"><p>輸入數據物件或陣列，輸入物件須包含name、nodes、eles，輸入陣列時則各元素為物件(name、nodes、eles)</p></td>
+            <td class="description last"><p>輸入數據物件或陣列，輸入物件須包含name(選填)、nodes、eles，nodes各元素為{x,y,z,mat,type}，eles各元素為{nodes}(8個節點編號，1開頭)，輸入陣列時則各元素為物件(name、nodes、eles)</p></td>
         </tr>
 
     
@@ -514,62 +592,10 @@
             </td>
 
             
-                <td class="attributes">
-                
 
-                
-
-                
-                </td>
-            
-
-            
-                <td class="default">
-                
-                </td>
             
 
             <td class="description last"><p>輸入儲存檔案位置字串</p></td>
-        </tr>
-
-    
-
-        <tr>
-            
-                <td class="name"><code>opt</code></td>
-            
-
-            <td class="type">
-            
-                
-<span class="param-type">Object</span>
-
-
-
-            
-            </td>
-
-            
-                <td class="attributes">
-                
-                    &lt;optional><br>
-                
-
-                
-
-                
-                </td>
-            
-
-            
-                <td class="default">
-                
-                    <code>{}</code>
-                
-                </td>
-            
-
-            <td class="description last"><p>輸入設定物件，預設{}</p></td>
         </tr>
 
     
@@ -595,7 +621,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve回傳成功訊息，reject回傳錯誤訊息</p>
+    <p>回傳Promise，resolve回傳undefined(全部檔案寫完且已取代目標檔)，reject回傳錯誤(Error或錯誤說明字串)</p>
 </div>
 
 
@@ -637,7 +663,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 16:11:32 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 06 2026 22:51:47 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
