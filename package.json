@@ -1,12 +1,13 @@
 {
   "name": "w-mesh-vtk",
-  "version": "1.0.77",
+  "version": "1.0.78",
+  "description": "將六面體網格資料輸出為VTK ASCII檔之工具",
   "main": "dist/w-mesh-vtk.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -20,7 +21,11 @@
     "package",
     "tool",
     "vtk",
-    "nodejs"
+    "nodejs",
+    "mesh",
+    "網格",
+    "hexahedron",
+    "unstructured grid"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"

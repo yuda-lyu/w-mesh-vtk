@@ -8,8 +8,28 @@ A tool for Vtk data.
 [![npm download](https://img.shields.io/npm/dm/w-mesh-vtk.svg)](https://npmjs.org/package/w-mesh-vtk) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-mesh-vtk.svg)](https://www.jsdelivr.com/package/npm/w-mesh-vtk)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-mesh-vtk/global.html).
+## 定位
+
+將六面體網格資料輸出為VTK ASCII檔之工具
+
+## 何時用 / 不適用
+
+- 適用:把自有之六面體網格(節點座標與 8 節點元素)寫成 VTK 之 ASCII 檔(`UNSTRUCTURED_GRID`,附 `mat`、`type` 兩純量)
+- 適用:多個網格一次輸出,各寫一檔
+- 適用:輸入有缺漏或無效時,要在建立任何檔案之前拒收
+- 不適用:讀取 VTK 檔(`readVtk` 尚未實作,一律 reject)
+- 不適用:八節點六面體以外之元素型別
+- 不適用:Tecplot 格式之輸出,請用 w-mesh-tecplot
+
+## API 一覽
+<!-- wpt:api:start -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WMeshVtk.readVtk | fpDat, [name], [fpOut] | 讀取Vtk的ASCII檔(尚待開發) |
+| WMeshVtk.writeVtk | mnes, fpOut | 輸出數據至Vtk檔案 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -54,6 +74,35 @@ wmv.writeVtk(m, fpOut)
     })
 ```
 
+## 用法
+
+
+寫出單一元素之網格:
+
+```js
+import fs from 'fs'
+import wmv from 'w-mesh-vtk'
+
+async function test() {
+
+    //8個節點與1個六面體元素(節點編號由1起算)
+    let nodes = [
+        [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+        [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1],
+    ].map(([x, y, z]) => ({ x, y, z, mat: 1 }))
+    let eles = [{ nodes: [1, 2, 3, 4, 5, 6, 7, 8] }]
+
+    fs.mkdirSync('./demo', { recursive: true })
+    await wmv.writeVtk({ name: 'cube', nodes, eles }, './demo/mesh.vtk')
+    console.log(fs.readFileSync('./demo/mesh.vtk', 'utf8').split('\n').slice(0, 6).join('\n'))
+
+}
+test()
+    .catch((err) => {
+        console.log(err)
+    })
+```
+
 ## Breaking changes
 Valid input made of numbers is written byte for byte as before (the full sample mesh of 630972 nodes and 516319 elements is checked against its reference `.vtk`); numeric strings are now written as the numbers they denote (for example `' 12 '` as `12`). Invalid input that used to be written silently, or to fail half way, is now rejected before any file is created.
 
@@ -66,3 +115,6 @@ Valid input made of numbers is written byte for byte as before (the full sample 
 * Each file is replaced as a whole: it is written to a temporary file in the same folder (`<file>.<id>.tmp`), which replaces the target only after it has been written completely and closed. On any failure the temporary file is removed and the previous target is left as it was, so no half-written file remains. A target that is a link (symbolic link, junction) cannot be replaced and is rejected (before, the write went through the link). With several meshes each file is replaced on its own.
 * `readVtk` (not implemented) now rejects with `Error('readVtk is not implemented')`; before, it printed a message to the console and resolved `null`.
 * The `Promise` of `writeVtk` still resolves `undefined`; I/O failures still reject with the error text of the file-system helpers.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-mesh-vtk/global.html).
