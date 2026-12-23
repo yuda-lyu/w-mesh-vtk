@@ -721,6 +721,71 @@ describe('write', function() {
             assert.deepStrictEqual(ls(fd), ['a.vtk'])
         })
 
+        it('a synchronous throw while writing still ends the stream, removes the temporary file and keeps the old target', async function() {
+            let createWriteStream = fs.createWriteStream
+            for (let at of [1, 4, 12]) { //於第1行(表頭)、節點、元素之寫入階段各拋一次(檢測已通過)
+                let fd = mkd()
+                let fp = path.join(fd, 'a.vtk')
+                fs.writeFileSync(fp, 'OLD CONTENT\n')
+                let streams = []
+                let thrown = 0
+                fs.createWriteStream = function(fpw, opt) {
+                    let s = createWriteStream.call(this, fpw, opt)
+                    streams.push(s)
+                    let write = s.write.bind(s)
+                    let n = 0
+                    s.write = (...args) => {
+                        n++
+                        if (n === at) {
+                            thrown++
+                            throw new Error('injected sync failure')
+                        }
+                        return write(...args)
+                    }
+                    return s
+                }
+                try {
+                    await assert.rejects(wmv.writeVtk(mkMne('mesh'), fp), (err) => err instanceof Error && err.message === 'injected sync failure')
+                }
+                finally {
+                    fs.createWriteStream = createWriteStream
+                }
+                assert.strictEqual(thrown, 1)
+                assert.strictEqual(rd(fp), 'OLD CONTENT\n')
+                assert.deepStrictEqual(ls(fd), ['a.vtk'])
+                assert.deepStrictEqual(streams.map((s) => s.closed), [true])
+                await wmv.writeVtk(mkMne('mesh'), fp) //其後可再寫同一目標
+                assert.strictEqual(rd(fp), expectSample('mesh'))
+            }
+        })
+
+        it('a target name near the limit of one path segment (255) can be written: the temporary name is cut, not longer than the limit', async function() {
+            let createWriteStream = fs.createWriteStream
+            let names = ['a'.repeat(219 - 4) + '.vtk', 'b'.repeat(255 - 4) + '.vtk', '測'.repeat(83) + '.vtk'] //末者共253個UTF-8位元組(多數檔案系統之上限以位元組計)
+            for (let name of [...names, 'c.vtk']) { //'c'為對照: 短檔名
+                let fd = mkd()
+                let fp = path.join(fd, name)
+                let tmps = []
+                fs.createWriteStream = function(fpw, opt) {
+                    tmps.push(String(fpw))
+                    return createWriteStream.call(this, fpw, opt)
+                }
+                try {
+                    await wmv.writeVtk(mkMne('mesh'), fp)
+                }
+                finally {
+                    fs.createWriteStream = createWriteStream
+                }
+                assert.strictEqual(rd(fp), expectSample('mesh'))
+                assert.deepStrictEqual(ls(fd), [name])
+                assert.strictEqual(tmps.length, 1)
+                let nameTmp = path.basename(tmps[0])
+                assert.strictEqual(path.dirname(tmps[0]), path.resolve(fd)) //同資料夾
+                assert.ok(Buffer.byteLength(nameTmp) <= 255, `${Buffer.byteLength(nameTmp)} bytes`)
+                assert.ok(nameTmp.startsWith(name.slice(0, 40)) && nameTmp.endsWith('.tmp'), nameTmp) //可辨識出自哪一輸出檔
+            }
+        })
+
         it('a target that cannot be replaced: rejects, keeps the old content, leaves no temporary file', async function() {
             if (process.platform !== 'win32') {
                 this.skip() //以不共用開檔(UV_FS_O_EXLOCK)使rename失敗, 僅Windows

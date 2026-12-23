@@ -64,9 +64,9 @@
 
 ## R-VTK-07 整檔取代(不留半檔)
 
-- **規則**:`writeVtkCore` 先取 `fpAbs = path.resolve(fpOut)`,以串流寫入 `<fpAbs>.<genID>.tmp`(同資料夾,同磁碟),`bdw.end()` 之 close 後才 `fsRenameFileSafe(tmp, fpAbs, { overwrite: true })`(暫存與取代用同一解析後路徑,fpOut 含 `..` 時不致以未解析路徑多建中間資料夾);串流失敗(`pm` reject)或 rename 失敗皆 `fsDeleteFileSafe(tmp)` 後原樣 throw wsemi 之錯誤說明字串。保留串流(不改為先組完整字串再 `fsWriteTextAtomic`):全樣本為 58 MB,更大網格會超過 V8 字串長度上限。
+- **規則**:`writeVtkCore` 先取 `fpAbs = path.resolve(fpOut)`,以串流寫入同資料夾(同磁碟)之暫存檔,檔名由 wsemi `genTmpFilePath('tmp', { fd, prefix: '<輸出檔名>.' })` 產生(前綴過長即截短,故輸出檔名達 255 字元亦寫得出;2026-12-24 前為「輸出檔名＋隨機碼」相接,219 字元起即開檔失敗);寫入階段之同步拋錯以 try/catch 接住,走同一條清理路徑(結束串流、等關閉、刪暫存檔、重拋該錯誤),`bdw.end()` 之 close 後才 `fsRenameFileSafe(tmp, fpAbs, { overwrite: true })`(暫存與取代用同一解析後路徑,fpOut 含 `..` 時不致以未解析路徑多建中間資料夾);串流失敗(`pm` reject)或 rename 失敗皆 `fsDeleteFileSafe(tmp)` 後原樣 throw wsemi 之錯誤說明字串。保留串流(不改為先組完整字串再 `fsWriteTextAtomic`):全樣本為 58 MB,更大網格會超過 V8 字串長度上限。
 - **限制**:fpOut 為連結(符號連結、junction)或特殊項目時無法取代而 reject(wsemi `fsRenameFileSafe` 之規格;舊版會穿過連結寫入其指向之檔;本機以 junction 實測〔目標為資料夾之 junction 與懸空 junction 皆 reject、連結不動、無暫存檔;舊版對此二者亦 reject,故此二案為前後皆綠之失敗安全特性案〕,符號連結〔指向檔案〕因本機無建立權限未實測);多筆時各檔各自取代,I/O 失敗時先前已完成之檔保留(各檔皆完整);暫存檔刪除失敗(占用)時殘留不另報;目標檔之既有 ACL、硬連結關係不保留(新檔取代目錄項)。
-- **測試**:writing is all-or-nothing per file(成功無暫存檔、獨占鎖目標〔僅 Windows〕、junction 目標與懸空 junction 目標、串流中途注入失敗〔須 reject 為注入之原因〕〔以替換 `fs.createWriteStream` 注入,不依賴磁碟寫滿〕、失敗後可再寫、驗證失敗不動既有目標)。
+- **測試**:writing is all-or-nothing per file(成功無暫存檔、獨占鎖目標〔僅 Windows〕、junction 目標與懸空 junction 目標、寫入階段同步拋錯〔第 1、4、12 行各一;串流已關閉、舊檔不變、其後可再寫〕、長檔名〔219、255 字元、中文 253 位元組〕、串流中途注入失敗〔須 reject 為注入之原因〕〔以替換 `fs.createWriteStream` 注入,不依賴磁碟寫滿〕、失敗後可再寫、驗證失敗不動既有目標)。
 
 ## R-VTK-08 錯誤訊息
 

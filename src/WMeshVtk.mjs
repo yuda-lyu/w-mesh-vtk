@@ -12,7 +12,7 @@ import isenum from 'wsemi/src/isenum.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import cstr from 'wsemi/src/cstr.mjs'
-import genID from 'wsemi/src/genID.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import getPathParent from 'wsemi/src/getPathParent.mjs'
 import getFileTrueName from 'wsemi/src/getFileTrueName.mjs'
@@ -195,7 +195,8 @@ async function writeVtkCore(mne, name, fpOut) {
     let fpAbs = path.resolve(fpOut)
 
     //fpTmp, 與目標檔同資料夾(同磁碟, rename才為原子取代)
-    let fpTmp = `${fpAbs}.${genID()}.tmp`
+    //檔名由genTmpFilePath截短前綴, 使輸出檔名接近單段上限(255)者亦寫得出; 不可改為「輸出檔名+隨機碼」相接(會超過上限)
+    let fpTmp = genTmpFilePath('tmp', { fd: path.dirname(fpAbs), prefix: `${path.basename(fpAbs)}.` })
 
     //fsBuildWriteStreamText
     let bdw = fsBuildWriteStreamText()
@@ -203,95 +204,103 @@ async function writeVtkCore(mne, name, fpOut) {
     //create
     let pm = bdw.create(fpTmp)
 
-    bdw.write(`# vtk DataFile Version 4.2`)
-    bdw.write(`${name}`)
-    bdw.write(`ASCII`)
-    bdw.write(`DATASET UNSTRUCTURED_GRID`)
+    //write, 內容已由chkMne檢測; 寫入階段若仍同步拋錯(如串流之write同步拋錯)亦不使例外直接跳出, 改走下方同一條清理路徑(結束串流、刪除暫存檔、再拋出)
+    let err = null
+    try {
+        bdw.write(`# vtk DataFile Version 4.2`)
+        bdw.write(`${name}`)
+        bdw.write(`ASCII`)
+        bdw.write(`DATASET UNSTRUCTURED_GRID`)
 
-    //nd
-    let nd = size(nodes)
-    // console.log('nd', nd)
+        //nd
+        let nd = size(nodes)
+        // console.log('nd', nd)
 
-    //ne
-    let ne = size(eles)
-    // console.log('ne', ne)
+        //ne
+        let ne = size(eles)
+        // console.log('ne', ne)
 
-    bdw.write(`POINTS ${nd} float`)
+        bdw.write(`POINTS ${nd} float`)
 
-    each(nodes, (node) => {
-        // console.log('node', node)
-        // => node {
-        //   indn: 5859,
-        //   key: '23-95-1',
-        //   x: 313850,
-        //   y: 2732050,
-        //   z: -20,
-        //   mat: 1,
-        //   active: 0
-        // }
-        let vs = [
-            Number(get(node, 'x')), //已檢測為有效數字, 數字字串轉為數字
-            Number(get(node, 'y')),
-            Number(get(node, 'z')),
-        ]
-        let t = join(vs, ' ')
-        bdw.write(t)
-    })
-
-    bdw.write(`CELLS ${ne} ${(NODES_PER_ELE + 1) * ne}`) //每個cell使用8節點, 開頭須給8, 故每行有9個數字
-
-    each(eles, (ele) => {
-        // console.log('ele', ele)
-        // => ele {
-        //   inde: 2136,
-        //   nodes: [
-        //      53023,  53285,
-        //      53286,  53024,
-        //     131885, 132147,
-        //     132148, 131886
-        //   ],
-        //   mat: 4
-        // }
-        let vs = get(ele, 'nodes')
-        vs = map(vs, (v) => {
-            return Number(v) - 1 //外部ele給予nodes是1開頭, vtk是0開頭, 故須-1
+        each(nodes, (node) => {
+            // console.log('node', node)
+            // => node {
+            //   indn: 5859,
+            //   key: '23-95-1',
+            //   x: 313850,
+            //   y: 2732050,
+            //   z: -20,
+            //   mat: 1,
+            //   active: 0
+            // }
+            let vs = [
+                Number(get(node, 'x')), //已檢測為有效數字, 數字字串轉為數字
+                Number(get(node, 'y')),
+                Number(get(node, 'z')),
+            ]
+            let t = join(vs, ' ')
+            bdw.write(t)
         })
-        let t = join(vs, ' ')
-        t = `${NODES_PER_ELE} ${t}`
-        bdw.write(t)
 
-    })
+        bdw.write(`CELLS ${ne} ${(NODES_PER_ELE + 1) * ne}`) //每個cell使用8節點, 開頭須給8, 故每行有9個數字
 
-    bdw.write(`CELL_TYPES ${ne}`)
+        each(eles, (ele) => {
+            // console.log('ele', ele)
+            // => ele {
+            //   inde: 2136,
+            //   nodes: [
+            //      53023,  53285,
+            //      53286,  53024,
+            //     131885, 132147,
+            //     132148, 131886
+            //   ],
+            //   mat: 4
+            // }
+            let vs = get(ele, 'nodes')
+            vs = map(vs, (v) => {
+                return Number(v) - 1 //外部ele給予nodes是1開頭, vtk是0開頭, 故須-1
+            })
+            let t = join(vs, ' ')
+            t = `${NODES_PER_ELE} ${t}`
+            bdw.write(t)
 
-    each(eles, (ele) => {
-        bdw.write(`12`) //元素型態12, 為6面體(VTK_HEXAHEDRON)
-    })
+        })
 
-    bdw.write(`POINT_DATA ${nd}`)
+        bdw.write(`CELL_TYPES ${ne}`)
 
-    bdw.write(`SCALARS mat int 1`) //mat為整數, 1為提供1數字
-    bdw.write(`LOOKUP_TABLE default`) //舊版須讀取head
-    each(nodes, (node) => {
-        bdw.write(Number(get(node, 'mat', 0)))
-    })
+        each(eles, (ele) => {
+            bdw.write(`12`) //元素型態12, 為6面體(VTK_HEXAHEDRON)
+        })
 
-    bdw.write(`SCALARS type int 1`) //type為整數, 1為提供1數字
-    bdw.write(`LOOKUP_TABLE default`) //舊版須讀取head
-    each(nodes, (node) => {
-        bdw.write(Number(get(node, 'type', 0)))
-    })
+        bdw.write(`POINT_DATA ${nd}`)
+
+        bdw.write(`SCALARS mat int 1`) //mat為整數, 1為提供1數字
+        bdw.write(`LOOKUP_TABLE default`) //舊版須讀取head
+        each(nodes, (node) => {
+            bdw.write(Number(get(node, 'mat', 0)))
+        })
+
+        bdw.write(`SCALARS type int 1`) //type為整數, 1為提供1數字
+        bdw.write(`LOOKUP_TABLE default`) //舊版須讀取head
+        each(nodes, (node) => {
+            bdw.write(Number(get(node, 'type', 0)))
+        })
+    }
+    catch (e) {
+        err = e
+    }
 
     //end, 須待stream關閉後才能取代目標檔或刪除暫存檔
     let pmEnd = bdw.end()
 
-    //await, 開檔或寫入失敗時pm為reject
-    let err = null
+    //await, 開檔或寫入失敗時pm為reject(同步拋錯已記於err者優先)
     try {
         await pm
     }
     catch (e) {
-        err = e
+        if (err === null) {
+            err = e
+        }
     }
     await pmEnd
 
@@ -324,7 +333,7 @@ async function writeVtkCore(mne, name, fpOut) {
  *
  * 輸入單個物件(或陣列只有1個物件)時寫入fpOut；輸入多個物件時，第i個寫入「fpOut之資料夾/fpOut之檔名(不含副檔名)_name.副檔名」
  *
- * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名為「輸出檔名.隨機碼.tmp」)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
+ * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名以輸出檔名起首〔過長者截短〕，副檔名為.tmp)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
  *
  * 寫入(I/O)失敗時reject，其值為wsemi之fs系函數之錯誤說明字串(不帶輸入值)；檢測失敗時reject Error
  *
