@@ -104,6 +104,13 @@ test()
 ```
 
 ## Breaking changes
+### Later than 1.0.93
+
+* **Several meshes written to an `fpOut` without an extension are now named `<name>_<mesh name>`, without a dot at the end.** Since wsemi 1.9.127 the old name (`mesh_a.`) always failed on Windows; on other systems it was written with the dot. *What to do*: on Linux or macOS, look for the files under the name without the dot.
+* On Windows, an `fpOut` with a name in its path that ends with a dot or a space, or that is a reserved name without an extension such as `nul` (`nul.txt` is accepted), is refused before anything is written, with `invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space`. Before, it failed only after a whole temporary file had been written.
+* An `fpOut` of blanks only is refused with `invalid fpOut: must be a non-blank string`.
+
+### Earlier
 Valid input made of numbers is written byte for byte as before (the full sample mesh of 630972 nodes and 516319 elements is checked against its reference `.vtk`); numeric strings are now written as the numbers they denote (for example `' 12 '` as `12`). Invalid input that used to be written silently, or to fail half way, is now rejected before any file is created.
 
 * `writeVtk` validates everything before opening any file (all meshes of an array, then the output path). An invalid input rejects with an `Error` whose message holds only the parameter name, the index and the kind (never the value), for example `invalid mnes[0].nodes[3].x: must be a valid number` (the three existing messages `mnes is not an effective object or array`, `nodes is not an effective array` and `eles is not an effective array` are unchanged):

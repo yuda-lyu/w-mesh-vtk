@@ -325,13 +325,13 @@ async function writeVtkCore(mne, name, fpOut) {
  *
  * 全部檢測(含各mne之名稱、nodes與eles內容及輸出檔案路徑)先於開檔，無效即throw Error(reject)，不建立任何檔案，錯誤訊息只帶參數名、索引與種類，不回顯輸入值：
  * (1)mnes須為有效物件或陣列，訊息'mnes is not an effective object or array'，其內各物件之nodes與eles須為有效陣列，訊息'nodes is not an effective array'、'eles is not an effective array'
- * (2)fpOut須為非空字串且不含NUL，不得為既存資料夾或以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a file path'
+ * (2)fpOut須為非空字串且不含NUL，不得為既存資料夾或以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a non-blank string'、'invalid fpOut: must be a file path'；Windows上路徑之任一段名稱以點或半形空白結尾、或為不帶副檔名之保留名(如nul)時，訊息'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'
  * (3)各node之x、y、z須為有效數字(數字或十進位數字字串，去頭尾空白後轉為數字再寫出；缺漏、null、NaN、Infinity、非數字字串、布林、物件等無效，缺漏不以0取代)，訊息'invalid mnes[i].nodes[j].x: must be a valid number'
  * (4)各node之mat、type缺漏(undefined)時寫入0，有給則須為整數(整數字串轉為整數再寫出)，訊息'invalid mnes[i].nodes[j].mat: must be an integer'
  * (5)各ele之nodes須為8個節點編號之陣列(缺漏或個數不符無效)，各節點編號須為1至節點數之整數(整數字串亦可)，訊息'invalid mnes[i].eles[j].nodes: must be an array of 8 node numbers'、'invalid mnes[i].eles[j].nodes[k]: must be a node number (an integer from 1 to the number of nodes)'
  * (6)name缺漏、為空字串或非字串時，改用mnes內1開頭之序號字串(如第2個為'2')；輸入單個物件(或陣列只有1個物件)時，name只寫入標頭列，不得含控制字元(含換行)，訊息'invalid mnes[i].name: must be a single-line string without control characters'；輸入多個物件時，name用於輸出檔名，須為單一檔名(不含路徑分隔字元、'.'與'..'、控制字元與<>:"|?*，結尾非點或空白，非Windows保留裝置名，同wsemi之chkPath之segment規則)，訊息'invalid mnes[i].name: must be a single file or folder name (...)'(含NUL字元者為'invalid mnes[i].name: must not contain a NUL character')，且各輸出檔(Windows與macOS不分大小寫)不得相同，訊息'invalid mnes[i].name: must be unique among the output files'，輸出檔亦不得為既存資料夾，訊息'invalid mnes[i].name: must not match an existing folder'
  *
- * 輸入單個物件(或陣列只有1個物件)時寫入fpOut；輸入多個物件時，第i個寫入「fpOut之資料夾/fpOut之檔名(不含副檔名)_name.副檔名」
+ * 輸入單個物件(或陣列只有1個物件)時寫入fpOut；輸入多個物件時，第i個寫入「fpOut之資料夾/fpOut之檔名(不含副檔名)_name.副檔名」，fpOut無副檔名時為「…_name」(結尾不帶點)
  *
  * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名以輸出檔名起首〔過長者截短〕，副檔名為.tmp)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
  *
@@ -368,12 +368,18 @@ async function writeVtk(mnes, fpOut) {
     }
 
     //check fpOut
-    let msg = chkPath(fpOut, 'fpOut')
+    let msg = chkPath(fpOut, 'fpOut', { nonBlank: true })
     if (msg !== '') {
         throw new Error(msg)
     }
     if (/[\\/]$/.test(fpOut) || fsIsFolder(fpOut)) {
         throw new Error(`invalid fpOut: must be a file path`)
+    }
+
+    //check fpOut, 名稱不為Windows所接受者: 不檢測亦會於取代時失敗, 惟已寫完整份暫存檔(以解析後之路徑檢測, 因實際取代者為該路徑; 非Windows不拒)
+    msg = chkPath(path.resolve(fpOut), 'fpOut', { winName: true })
+    if (msg !== '') {
+        throw new Error(msg)
     }
 
     //plans, 先檢測全部並決定各檔之名稱與路徑, 之後才開始寫檔
@@ -399,7 +405,7 @@ async function writeVtk(mnes, fpOut) {
             let fd = getPathParent(fpOut)
             let ftn = getFileTrueName(fpOut)
             let ext = getFileNameExt(fpOut)
-            fp = path.resolve(fd, `${ftn}_${name}.${ext}`)
+            fp = path.resolve(fd, ext === '' ? `${ftn}_${name}` : `${ftn}_${name}.${ext}`) //fpOut無副檔名時不留結尾之點(Windows不接受以點結尾之名稱)
             if (fsIsFolder(fp)) {
                 throw new Error(`invalid mnes[${i}].name: must not match an existing folder`)
             }

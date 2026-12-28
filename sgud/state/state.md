@@ -21,7 +21,7 @@
 
 - `readVtk` 未實作(實作時須先釘住 writeVtk 輸出可被讀回,並改 R-VTK-09)。
 - 三則既有檢測訊息(`mnes is not an effective object or array`、`nodes is not an effective array`、`eles is not an effective array`)尚未改為 V19 格式(R-VTK-08)。
-- fpOut 之受保護路徑(根、UNC 分享根、裝置路徑等)之完整判定為 wsemi 內部檔,本套件只拒收尾分隔字元與既存資料夾,其餘於 rename 時由 wsemi 拒收(R-VTK-06、07);若 wsemi 提供公開之檔案路徑檢測或串流原子寫入,可簡化(見 `sgud/feedback/feedback.md`)。
+- fpOut 之受保護路徑(根、UNC 分享根、裝置路徑等)之完整判定為 wsemi 內部檔,本套件只拒收純空白、尾分隔字元、既存資料夾與 Windows 不接受之名稱(2026-12-28 起),其餘於 rename 時由 wsemi 拒收(R-VTK-06、07);若 wsemi 提供公開之檔案路徑檢測或串流原子寫入,可簡化(見 `sgud/feedback/feedback.md`)。
 - 指向檔案之符號連結作為 fpOut 之拒收未實測(本機無建立權限),僅 junction(資料夾型、懸空型)已實測,且舊版對該二型亦 reject,故連結拒收之「前後差異」只在檔案型符號連結(舊版穿過連結寫入)。
 - 暫存檔刪除失敗(占用)時殘留不另報(`fsDeleteFileSafe` 結果未檢查)。
 - `docs/`(jsdoc 產物)與 `dist/` 未重產(發布時由建置腳本產製)。

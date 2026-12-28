@@ -31,6 +31,8 @@
 | writeVtk | mnes 為有效物件或陣列 | `mnes is not an effective object or array`(既有訊息,不改) | mnes, nodes and eles must be effective |
 | writeVtk | fpOut 為非空字串、無 NUL | `invalid fpOut: must be a non-empty string`、`… must not contain a NUL character` | fpOut: not a non-empty string |
 | writeVtk | fpOut 非尾分隔字元、非既存資料夾 | `invalid fpOut: must be a file path` | fpOut: an existing folder |
+| writeVtk | fpOut 非純空白;Windows 上任一段名稱可用(`chkPath` 之 `winName`,以解析後之路徑判) | `… must be a non-blank string`、`… must not contain a name that is reserved on Windows or ends with a dot or space` | fpOut: a blank string、a name that Windows does not accept |
+| writeVtk | 多筆而 fpOut 無副檔名者,檔名為 `<名>_<name>`,結尾不帶點 | (無) | several elements and an fpOut without an extension |
 | chkName | 名稱(單筆:單行;多筆:單一檔名) | `invalid mnes[i].name: …` | name: fallback and containment |
 | chkMne | nodes、eles 為有效陣列 | `nodes is not an effective array`、`eles is not an effective array`(既有訊息,不改) | mnes, nodes and eles must be effective |
 | chkMne | x、y、z 有效數字 | `invalid mnes[i].nodes[j].x: must be a valid number` | invalid coordinates |

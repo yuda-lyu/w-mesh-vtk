@@ -1,6 +1,6 @@
 {
   "name": "w-mesh-vtk",
-  "version": "1.0.93",
+  "version": "1.0.94",
   "description": "將六面體網格資料輸出為VTK ASCII檔之工具",
   "main": "dist/w-mesh-vtk.umd.js",
   "dependencies": {

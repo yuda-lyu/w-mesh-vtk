@@ -605,6 +605,16 @@ describe('write', function() {
             assert.deepStrictEqual(ls(fd), ['a.b_p.vtk', 'a.b_q.vtk', 'a.b_r.vtk'])
         })
 
+        it('in an array, an output file name without an extension: <name>_<element name>, without a dot at the end; the same contents as with an extension', async function() {
+            let fd = mkd()
+            await wmv.writeVtk([mkMne('p'), mkMne('q')], path.join(fd, 'x'))
+            await wmv.writeVtk([mkMne('p'), mkMne('q')], path.join(fd, 'y.vtk'))
+            await wmv.writeVtk(mkMne('p'), path.join(fd, 'z'))
+            assert.deepStrictEqual(ls(fd), ['x_p', 'x_q', 'y_p.vtk', 'y_q.vtk', 'z'])
+            assert.strictEqual(rd(path.join(fd, 'x_p')), rd(path.join(fd, 'y_p.vtk')))
+            assert.strictEqual(rd(path.join(fd, 'x_q')), rd(path.join(fd, 'y_q.vtk')))
+        })
+
         it('a single object: a name with a line break or control character is rejected (it would corrupt the header)', async function() {
             let fd = mkd()
             let fp = path.join(fd, 'a.vtk')
@@ -687,6 +697,43 @@ describe('write', function() {
                 await assert.rejects(wmv.writeVtk([mkMne('a'), mkMne('b')], v), isErr(v === 'a\x00b' ? 'invalid fpOut: must not contain a NUL character' : 'invalid fpOut: must be a non-empty string'))
             }
             assert.deepStrictEqual(ls(fd), [])
+        })
+
+        it('a blank string', async function() {
+            for (let v of [' ', '   ', '\t']) {
+                await assert.rejects(wmv.writeVtk(mkMne('mesh'), v), isErr('invalid fpOut: must be a non-blank string'))
+            }
+        })
+
+        it('on Windows, a name in the path that ends with a dot or a space, or is a reserved name without an extension: nothing is written, not even a temporary file', async function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let fd = mkd()
+            let real = fs.createWriteStream
+            let n = 0
+            fs.createWriteStream = (...args) => {
+                n++
+                return real(...args)
+            }
+            try {
+                for (let name of ['a.', 'a ', 'nul', 'COM1', 'sub./a.vtk', 'nul/a.vtk']) {
+                    for (let mnes of [mkMne('m'), [mkMne('a'), mkMne('b')]]) {
+                        await assert.rejects(wmv.writeVtk(mnes, `${fd}${path.sep}${name}`), isErr('invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'))
+                    }
+                }
+            }
+            finally {
+                fs.createWriteStream = real
+            }
+            assert.strictEqual(n, 0)
+            assert.deepStrictEqual(ls(fd), [])
+        })
+
+        it('a reserved name with an extension can be written (nul.txt)', async function() {
+            let fd = mkd()
+            await wmv.writeVtk(mkMne('mesh'), path.join(fd, 'nul.txt'))
+            assert.deepStrictEqual(ls(fd), ['nul.txt'])
         })
 
         it('an existing folder, or a path ending with a separator', async function() {
