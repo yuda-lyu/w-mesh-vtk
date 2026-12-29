@@ -147,6 +147,56 @@ function expectSample(name) {
 }
 
 
+//約2.7 MB之網格與其預期文字, 使寫出分為3段(每段約1 MB); 各節點之z逐筆相異
+let BIG_ND = 60000
+function mkBig() {
+    let nodes = []
+    for (let i = 0; i < BIG_ND; i++) {
+        nodes.push({ x: 289547.6230692871, y: 2760340.3820174825, z: i, mat: i % 5, type: i % 3 })
+    }
+    return { name: 'big', nodes, eles: clone(SAMPLE_ELES) }
+}
+function expectBig() {
+    let is = Array.from({ length: BIG_ND }, (_, i) => i)
+    return expectText('big', is.map((i) => `289547.6230692871 2760340.3820174825 ${i}`), EXP_CELLS, is.map((i) => `${i % 5}`), is.map((i) => `${i % 3}`))
+}
+let BIG_WRITES = 3
+
+
+//包裝fs.createWriteStream, 每次寫入串流時以其字元數呼叫on
+function spyWrites(createWriteStream, on) {
+    return function(fpw, opt) {
+        let s = createWriteStream.call(this, fpw, opt)
+        let write = s.write.bind(s)
+        s.write = (...args) => {
+            on(args[0].length)
+            return write(...args)
+        }
+        return s
+    }
+}
+
+
+//分段界線用之網格與其預期文字: 各座標列連同換行皆64字元(1 MB恰為16384列), 惟shorts所列者少1字元; name之長度使第1個座標列始於64之倍數
+//  total有給時, 增加mat之位數使全文恰為該字元數
+let MB = 1024 * 1024
+function mkAligned(nd, shorts, total) {
+    let zs = Array.from({ length: nd }, (_, i) => `${100000 + i}.12345678${shorts.includes(i) ? '' : '9'}`)
+    let pts = zs.map((z) => `-1.1754943508222875e-38 1.1754943508222875e-38 ${z}`)
+    let mats = zs.map(() => '1')
+    let types = zs.map(() => '2')
+    let name = 'n'.repeat(64 - expectText('', pts, EXP_CELLS, mats, types).indexOf(pts[0]) % 64)
+    let lack = total === undefined ? 0 : total - expectText(name, pts, EXP_CELLS, mats, types).length
+    for (let i = 0; lack > 0; i++) {
+        let d = Math.min(8, lack)
+        mats[i] = `1${'0'.repeat(d)}`
+        lack -= d
+    }
+    let nodes = zs.map((z, i) => ({ x: -1.1754943508222875e-38, y: 1.1754943508222875e-38, z: Number(z), mat: Number(mats[i]), type: 2 }))
+    return { mne: { name, nodes, eles: clone(SAMPLE_ELES) }, exp: expectText(name, pts, EXP_CELLS, mats, types) }
+}
+
+
 //assert.rejects之驗證函數: 須為Error且訊息全文相同(訊息不回顯輸入值)
 function isErr(msg) {
     return (err) => {
@@ -291,16 +341,18 @@ describe('write', function() {
             assert.deepStrictEqual(ls(fd), ['a.vtk'])
         })
 
-        it('mnes, nodes and eles must be effective (existing messages)', async function() {
+        it('mnes, nodes and eles must be non-empty', async function() {
             let fd = mkd()
             let fp = path.join(fd, 'a.vtk')
             for (let v of [undefined, null, [], {}, 'abc', 5, true]) {
-                await assert.rejects(wmv.writeVtk(v, fp), isErr('mnes is not an effective object or array'))
+                await assert.rejects(wmv.writeVtk(v, fp), isErr('invalid mnes: must be a non-empty object or array'))
             }
-            await assert.rejects(wmv.writeVtk({ name: 'a', eles: SAMPLE_ELES }, fp), isErr('nodes is not an effective array'))
-            await assert.rejects(wmv.writeVtk({ name: 'a', nodes: [], eles: SAMPLE_ELES }, fp), isErr('nodes is not an effective array'))
-            await assert.rejects(wmv.writeVtk({ name: 'a', nodes: SAMPLE_NODES }, fp), isErr('eles is not an effective array'))
-            await assert.rejects(wmv.writeVtk({ name: 'a', nodes: SAMPLE_NODES, eles: [] }, fp), isErr('eles is not an effective array'))
+            for (let v of [undefined, null, [], {}, 'abc', 5]) {
+                await assert.rejects(wmv.writeVtk({ name: 'a', nodes: v, eles: SAMPLE_ELES }, fp), isErr('invalid mnes[0].nodes: must be a non-empty array'))
+                await assert.rejects(wmv.writeVtk([mkMne('a'), { name: 'b', nodes: SAMPLE_NODES, eles: v }], fp), isErr('invalid mnes[1].eles: must be a non-empty array'))
+            }
+            await assert.rejects(wmv.writeVtk({ name: 'a', eles: SAMPLE_ELES }, fp), isErr('invalid mnes[0].nodes: must be a non-empty array'))
+            await assert.rejects(wmv.writeVtk({ name: 'a', nodes: SAMPLE_NODES }, fp), isErr('invalid mnes[0].eles: must be a non-empty array'))
             assert.deepStrictEqual(ls(fd), [])
         })
 
@@ -768,41 +820,109 @@ describe('write', function() {
             assert.deepStrictEqual(ls(fd), ['a.vtk'])
         })
 
-        it('a synchronous throw while writing still ends the stream, removes the temporary file and keeps the old target', async function() {
+        it('the text is written in parts of about 1 MB, with a turn of the event loop after each (not one write per line, not the whole file at once)', async function() {
+            let fd = mkd()
+            let fp = path.join(fd, 'a.vtk')
             let createWriteStream = fs.createWriteStream
-            for (let at of [1, 4, 12]) { //於第1行(表頭)、節點、元素之寫入階段各拋一次(檢測已通過)
-                let fd = mkd()
-                let fp = path.join(fd, 'a.vtk')
-                fs.writeFileSync(fp, 'OLD CONTENT\n')
-                let streams = []
-                let thrown = 0
-                fs.createWriteStream = function(fpw, opt) {
-                    let s = createWriteStream.call(this, fpw, opt)
-                    streams.push(s)
-                    let write = s.write.bind(s)
-                    let n = 0
-                    s.write = (...args) => {
-                        n++
-                        if (n === at) {
-                            thrown++
-                            throw new Error('injected sync failure')
-                        }
-                        return write(...args)
-                    }
-                    return s
+            let turn = 0
+            let bStop = false
+            let next = () => {
+                turn++
+                if (!bStop) {
+                    setImmediate(next)
                 }
+            }
+            let ws = []
+            fs.createWriteStream = spyWrites(createWriteStream, (len) => ws.push({ turn, len }))
+            try {
+                setImmediate(next)
+                await wmv.writeVtk(mkBig(), fp)
+            }
+            finally {
+                bStop = true
+                fs.createWriteStream = createWriteStream
+            }
+            let exp = expectBig()
+            assert.ok(rd(fp) === exp, 'written text differs')
+            assert.strictEqual(ws.length, BIG_WRITES)
+            assert.strictEqual(ws.reduce((t, w) => t + w.len, 0), exp.length)
+            for (let i = 0; i < ws.length; i++) {
+                assert.ok(ws[i].len <= 1024 * 1024 + 100, `part ${i}: ${ws[i].len} characters`) //1 MB加至多一行
+                assert.ok(i === 0 || ws[i].turn > ws[i - 1].turn, `part ${i} is written in a later turn of the event loop`)
+            }
+        })
+
+        it('a part ends at the first line that reaches 1 MB; a text of exactly 1 MB is one part, with nothing after it', async function() {
+            let fd = mkd()
+            let ms = [
+                [mkAligned(Math.floor((MB - 1000) / 68), [], MB), () => [MB]], //每個節點共68字元(座標64, mat與type各2)
+                [mkAligned(33000, []), (n) => [MB, MB, n - 2 * MB]], //恰滿1 MB即寫
+                [mkAligned(33000, [100, 20000]), (n) => [MB + 63, MB + 63, n - 2 * (MB + 63)]], //差1字元者多取一列
+            ]
+            for (let i = 0; i < ms.length; i++) {
+                let [{ mne, exp }, lens] = ms[i]
+                let fp = path.join(fd, `${i}.vtk`)
+                let createWriteStream = fs.createWriteStream
+                let ws = []
+                fs.createWriteStream = spyWrites(createWriteStream, (len) => ws.push(len))
                 try {
-                    await assert.rejects(wmv.writeVtk(mkMne('mesh'), fp), (err) => err instanceof Error && err.message === 'injected sync failure')
+                    await wmv.writeVtk(mne, fp)
                 }
                 finally {
                     fs.createWriteStream = createWriteStream
                 }
-                assert.strictEqual(thrown, 1)
-                assert.strictEqual(rd(fp), 'OLD CONTENT\n')
-                assert.deepStrictEqual(ls(fd), ['a.vtk'])
-                assert.deepStrictEqual(streams.map((s) => s.closed), [true])
-                await wmv.writeVtk(mkMne('mesh'), fp) //其後可再寫同一目標
-                assert.strictEqual(rd(fp), expectSample('mesh'))
+                assert.ok(rd(fp) === exp, `mesh ${i}: written text differs`)
+                let partLens = lens(exp.length)
+                assert.strictEqual(ws.length, partLens.length, `mesh ${i}: number of parts`) //先比筆數: 逐行寫入者有數萬筆, 直接比較陣列會耗盡記憶體
+                assert.deepStrictEqual(ws, partLens, `mesh ${i}`)
+            }
+        })
+
+        it('a synchronous throw while writing, whatever the value thrown, still ends the stream, removes the temporary file and keeps the old target', async function() {
+            let createWriteStream = fs.createWriteStream
+            let exp = expectBig()
+            for (let v of [new Error('injected sync failure'), null, undefined]) {
+                for (let at of [1, 2, BIG_WRITES]) { //於第1段、中間、最後一段之寫入各拋一次(檢測已通過)
+                    let fd = mkd()
+                    let fp = path.join(fd, 'a.vtk')
+                    fs.writeFileSync(fp, 'OLD CONTENT\n')
+                    let streams = []
+                    let thrown = 0
+                    fs.createWriteStream = function(fpw, opt) {
+                        let s = createWriteStream.call(this, fpw, opt)
+                        streams.push(s)
+                        let write = s.write.bind(s)
+                        let n = 0
+                        s.write = (...args) => {
+                            n++
+                            if (n === at) {
+                                thrown++
+                                throw v
+                            }
+                            return write(...args)
+                        }
+                        return s
+                    }
+                    let got = null
+                    try {
+                        await wmv.writeVtk(mkBig(), fp).then(() => {
+                            got = 'resolved'
+                        }, (err) => {
+                            got = { err }
+                        })
+                    }
+                    finally {
+                        fs.createWriteStream = createWriteStream
+                    }
+                    assert.strictEqual(thrown, 1)
+                    assert.ok(got !== 'resolved', `must not resolve when ${v} is thrown at write ${at}`)
+                    assert.ok(got.err === v, 'rejects with the thrown value itself')
+                    assert.strictEqual(rd(fp), 'OLD CONTENT\n')
+                    assert.deepStrictEqual(ls(fd), ['a.vtk'])
+                    assert.deepStrictEqual(streams.map((s) => s.closed), [true])
+                    await wmv.writeVtk(mkBig(), fp) //其後可再寫同一目標
+                    assert.ok(rd(fp) === exp, 'written text differs')
+                }
             }
         })
 
@@ -945,58 +1065,39 @@ describe('write', function() {
             let fp = path.join(fd, 'a.vtk')
             fs.writeFileSync(fp, 'OLD CONTENT\n')
 
-            //於暫存檔之串流寫入第3行時注入I/O失敗(模擬磁碟寫滿等), 暫存檔已建立且內容不完整
+            //於暫存檔之串流寫入第2段時注入I/O失敗(模擬磁碟寫滿等), 暫存檔已建立且內容不完整
             let createWriteStream = fs.createWriteStream
             let injected = 0
-            fs.createWriteStream = function(fpw, opt) {
-                let s = createWriteStream.call(this, fpw, opt)
-                if (String(fpw).endsWith('.tmp')) {
-                    let write = s.write.bind(s)
-                    let n = 0
-                    s.write = (...args) => {
-                        n++
-                        if (n === 3) {
-                            injected++
-                            s.destroy(new Error('injected failure'))
-                        }
-                        return n < 3 ? write(...args) : false
-                    }
-                }
-                return s
-            }
-            try {
-                //reject之原因須為注入之寫入失敗(而非其後取代暫存檔時之失敗)
-                await assert.rejects(wmv.writeVtk(mkMne('mesh'), fp), (err) => /injected failure/.test(String(err)))
-            }
-            finally {
-                fs.createWriteStream = createWriteStream
-            }
-            assert.strictEqual(injected, 1)
-            assert.strictEqual(rd(fp), 'OLD CONTENT\n')
-            assert.deepStrictEqual(ls(fd), ['a.vtk'])
-
-            //同樣之失敗發生於不存在之目標: 不建立目標檔
-            let fp2 = path.join(fd, 'b.vtk')
-            fs.createWriteStream = function(fpw, opt) {
+            let inject = function(fpw, opt) {
                 let s = createWriteStream.call(this, fpw, opt)
                 let write = s.write.bind(s)
                 let n = 0
                 s.write = (...args) => {
                     n++
-                    if (n === 3) {
+                    if (n === 2) {
+                        injected++
                         s.destroy(new Error('injected failure'))
                     }
-                    return n < 3 ? write(...args) : false
+                    return n < 2 ? write(...args) : false
                 }
                 return s
             }
-            try {
-                await assert.rejects(wmv.writeVtk(mkMne('mesh'), fp2))
+
+            //第二次為不存在之目標: 不建立目標檔
+            for (let fpt of [fp, path.join(fd, 'b.vtk')]) {
+                injected = 0
+                fs.createWriteStream = inject
+                try {
+                    //reject之原因須為注入之寫入失敗(而非其後取代暫存檔時之失敗)
+                    await assert.rejects(wmv.writeVtk(mkBig(), fpt), (err) => /injected failure/.test(String(err)))
+                }
+                finally {
+                    fs.createWriteStream = createWriteStream
+                }
+                assert.strictEqual(injected, 1)
+                assert.strictEqual(rd(fp), 'OLD CONTENT\n')
+                assert.deepStrictEqual(ls(fd), ['a.vtk'])
             }
-            finally {
-                fs.createWriteStream = createWriteStream
-            }
-            assert.deepStrictEqual(ls(fd), ['a.vtk'])
         })
 
         it('after a failed write the same target can be written', async function() {

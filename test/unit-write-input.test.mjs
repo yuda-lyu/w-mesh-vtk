@@ -1,0 +1,565 @@
+import assert from 'assert/strict'
+import { spawnSync } from 'child_process'
+import fs from 'fs'
+import path from 'path'
+import { fileURLToPath } from 'url'
+import wmv from '../src/WMeshVtk.mjs'
+
+
+//writeVtk之輸入: 呼叫當下即完成檢測與複製(R-VTK-11), 檔案所宣告型別之範圍(R-VTK-02、R-VTK-03), 標題列(R-VTK-05), 檔名(R-VTK-05、R-VTK-06)
+//預期文字依VTK legacy ASCII格式逐行組成, 與被測之寫出器無關
+
+let fdHere = path.dirname(fileURLToPath(import.meta.url))
+let fdRoot = path.join(fdHere, '_tmp', 'unit-write-input')
+let seq = 0
+
+
+function mkd() {
+    seq++
+    let fd = path.join(fdRoot, `c${seq}`)
+    fs.mkdirSync(fd, { recursive: true })
+    return fd
+}
+
+
+//8個節點與1個元素, 各值逐筆相異
+function mk(name) {
+    return {
+        name,
+        nodes: Array.from({ length: 8 }, (_, i) => ({ x: i + 0.5, y: i * 10, z: -i, mat: i + 1, type: i + 21 })),
+        eles: [{ nodes: [1, 2, 3, 4, 5, 6, 7, 8] }, { nodes: [8, 7, 6, 5, 4, 3, 2, 1] }],
+    }
+}
+
+
+function expectText(name, chg = {}) {
+    let pts = Array.from({ length: 8 }, (_, i) => `${i + 0.5} ${i * 10} ${i === 0 ? 0 : -i}`)
+    let mats = Array.from({ length: 8 }, (_, i) => `${i + 1}`)
+    let types = Array.from({ length: 8 }, (_, i) => `${i + 21}`)
+    for (let [i, v] of Object.entries(chg.pts || {})) {
+        pts[i] = v
+    }
+    for (let [i, v] of Object.entries(chg.mats || {})) {
+        mats[i] = v
+    }
+    for (let [i, v] of Object.entries(chg.types || {})) {
+        types[i] = v
+    }
+    return [
+        '# vtk DataFile Version 4.2', name, 'ASCII', 'DATASET UNSTRUCTURED_GRID',
+        'POINTS 8 float', ...pts,
+        'CELLS 2 18', '8 0 1 2 3 4 5 6 7', '8 7 6 5 4 3 2 1 0',
+        'CELL_TYPES 2', '12', '12',
+        'POINT_DATA 8',
+        'SCALARS mat int 1', 'LOOKUP_TABLE default', ...mats,
+        'SCALARS type int 1', 'LOOKUP_TABLE default', ...types,
+    ].join('\n') + '\n'
+}
+
+
+//以fun執行期間攔記開檔之次數(檢測失敗者不得開任何檔, 含暫存檔)
+async function countOpen(fun) {
+    let real = fs.createWriteStream
+    let n = 0
+    fs.createWriteStream = function(...args) {
+        n++
+        return real.apply(this, args)
+    }
+    try {
+        await fun()
+    }
+    finally {
+        fs.createWriteStream = real
+    }
+    return n
+}
+
+
+async function rejectsBeforeOpen(mnes, fp, msg) {
+    let n = await countOpen(async() => {
+        await assert.rejects(wmv.writeVtk(mnes, fp), (err) => {
+            assert.ok(err instanceof Error)
+            assert.equal(err.message, msg)
+            return true
+        })
+    })
+    assert.equal(n, 0, 'no file is opened')
+}
+
+
+//於模擬之平台執行(只用於寫檔前即拒收者)
+async function onPlatform(platform, fun) {
+    let desc = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+    try {
+        await fun()
+    }
+    finally {
+        Object.defineProperty(process, 'platform', desc)
+    }
+}
+
+
+describe('unit-write-input', function() {
+
+    before(function() {
+        fs.rmSync(fdRoot, { recursive: true, force: true })
+    })
+
+    after(function() {
+        fs.rmSync(fdRoot, { recursive: true, force: true })
+        try {
+            fs.rmdirSync(path.dirname(fdRoot)) //上層 _tmp 為空才移除(非空代表他測試使用中, 不動)
+        }
+        catch (err) {}
+    })
+
+    describe('the input is checked and copied when writeVtk is called: later changes by the caller have no effect', function() {
+
+        //各種改動: 改值、刪鍵、補上原本沒有之鍵、改動陣列長度、整個換掉
+        let changes = {
+            'an invalid coordinate': (m) => {
+                m.nodes[0].x = 'abc'
+            },
+            'another valid coordinate': (m) => {
+                m.nodes[0].x = 999
+            },
+            'another valid mat and type': (m) => {
+                m.nodes[1].mat = 99
+                m.nodes[1].type = 98
+            },
+            'a removed key': (m) => {
+                delete m.nodes[2].y
+                delete m.nodes[2].mat
+            },
+            'an added key': (m) => {
+                m.nodes[3].mat = 77
+                m.nodes[3].type = 78
+            },
+            'an invalid node number': (m) => {
+                m.eles[0].nodes[0] = 999
+            },
+            'fewer node numbers': (m) => {
+                m.eles[0].nodes.length = 2
+            },
+            'more nodes': (m) => {
+                m.nodes.push({ x: 1, y: 1, z: 1 })
+            },
+            'fewer nodes': (m) => {
+                m.nodes.length = 1
+            },
+            'fewer elements': (m) => {
+                m.eles.length = 0
+            },
+            'replaced nodes, eles and name': (m) => {
+                m.nodes = null
+                m.eles = null
+                m.name = 'x\ny'
+            },
+        }
+
+        //node 3 缺 mat 與 type, 寫出為0; 'an added key' 於呼叫後才補上
+        let mkIn = (name) => {
+            let m = mk(name)
+            delete m.nodes[3].mat
+            delete m.nodes[3].type
+            return m
+        }
+        let exp = (name) => expectText(name, { mats: { 3: '0' }, types: { 3: '0' } })
+
+        for (let [title, change] of Object.entries(changes)) {
+            it(`${title}, right after the call`, async function() {
+                let fp = path.join(mkd(), 'a.vtk')
+                let m = mkIn('m')
+                let pm = wmv.writeVtk(m, fp)
+                change(m)
+                await pm
+                assert.equal(fs.readFileSync(fp, 'utf8'), exp('m'))
+            })
+        }
+
+        for (let [title, change] of Object.entries(changes)) {
+            it(`${title} of the second mesh, while the first is being written`, async function() {
+                let fd = mkd()
+                let mnes = [mkIn('p'), mkIn('q')]
+                let real = fs.createWriteStream
+                let opened = 0
+                fs.createWriteStream = function(...args) {
+                    opened++
+                    if (opened === 1) {
+                        change(mnes[1])
+                    }
+                    return real.apply(this, args)
+                }
+                try {
+                    await wmv.writeVtk(mnes, path.join(fd, 'a.vtk'))
+                }
+                finally {
+                    fs.createWriteStream = real
+                }
+                assert.equal(opened, 2)
+                assert.deepEqual(fs.readdirSync(fd).sort(), ['a_p.vtk', 'a_q.vtk'])
+                assert.equal(fs.readFileSync(path.join(fd, 'a_p.vtk'), 'utf8'), exp('p'))
+                assert.equal(fs.readFileSync(path.join(fd, 'a_q.vtk'), 'utf8'), exp('q'))
+            })
+        }
+
+        it('the array of meshes itself', async function() {
+            let fd = mkd()
+            let mnes = [mkIn('p'), mkIn('q')]
+            let pm = wmv.writeVtk(mnes, path.join(fd, 'a.vtk'))
+            mnes[1] = null
+            mnes.push(mkIn('r'))
+            await pm
+            assert.deepEqual(fs.readdirSync(fd).sort(), ['a_p.vtk', 'a_q.vtk'])
+            assert.equal(fs.readFileSync(path.join(fd, 'a_q.vtk'), 'utf8'), exp('q'))
+        })
+
+        it('the working folder: a relative fpOut is the one of the call', function() {
+            let fdA = mkd()
+            let fdB = mkd()
+            fs.writeFileSync(path.join(fdB, 'one.vtk'), 'OLD CONTENT\n')
+            let r = spawnSync(process.execPath, [path.join(fdHere, 'tools', 'writeThenChdir.mjs'), fdA, fdB], { encoding: 'utf8', windowsHide: true, timeout: 60000 })
+            assert.equal(r.status, 0, r.stderr)
+            assert.deepEqual(JSON.parse(r.stdout), ['resolved', 'resolved'])
+            assert.deepEqual(fs.readdirSync(fdA).sort(), ['one.vtk', 'two_p.vtk', 'two_q.vtk'])
+            assert.deepEqual(fs.readdirSync(fdB), ['one.vtk'])
+            assert.equal(fs.readFileSync(path.join(fdB, 'one.vtk'), 'utf8'), 'OLD CONTENT\n')
+        })
+
+    })
+
+    describe('every value is read once: the value checked is the value written', function() {
+
+        //reads, 將物件之各鍵改為存取器: 第1次讀取得原值, 其後得bad
+        let once = (o, bad, counts) => {
+            for (let k of Object.keys(o)) {
+                let v = o[k]
+                let n = 0
+                Object.defineProperty(o, k, {
+                    enumerable: true,
+                    get: () => {
+                        n++
+                        counts.push(n)
+                        return n === 1 ? v : bad
+                    },
+                })
+            }
+            return o
+        }
+
+        it('values that change between two reads', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            let counts = []
+            let m = mk('m')
+            m.nodes.forEach((v) => once(v, 'abc', counts))
+            m.eles.forEach((v) => {
+                once(v.nodes, 999, counts)
+                once(v, null, counts)
+            })
+            once(m, null, counts)
+            await wmv.writeVtk(m, fp)
+            assert.equal(fs.readFileSync(fp, 'utf8'), expectText('m'))
+            assert.equal(counts.length, 8 * 5 + 2 * 8 + 2 + 3) //節點之5鍵、元素之8個編號與nodes、網格之3鍵各1次
+            assert.equal(Math.max(...counts), 1)
+        })
+
+        for (let v of [null, undefined, 0, 'text', new Error('from the accessor')]) {
+            it(`an accessor that throws ${v instanceof Error ? 'an Error' : JSON.stringify(v)}: rejects with that value, the target is left as it was`, async function() {
+                for (let mnesOf of [(m) => m, (m) => [mk('p'), m]]) {
+                    let fd = mkd()
+                    let fp = path.join(fd, 'a.vtk')
+                    fs.writeFileSync(fp, 'OLD CONTENT\n')
+                    let m = mk('m')
+                    Object.defineProperty(m.nodes[5], 'x', {
+                        enumerable: true,
+                        get: () => {
+                            throw v
+                        },
+                    })
+                    let got = 'resolved'
+                    let n = await countOpen(async() => {
+                        await wmv.writeVtk(mnesOf(m), fp).catch((err) => {
+                            got = { err }
+                        })
+                    })
+                    assert.ok(got !== 'resolved', 'must not resolve')
+                    assert.ok(got.err === v, 'the thrown value itself')
+                    assert.equal(n, 0)
+                    assert.deepEqual(fs.readdirSync(fd), ['a.vtk'])
+                    assert.equal(fs.readFileSync(fp, 'utf8'), 'OLD CONTENT\n')
+                }
+            })
+        }
+
+    })
+
+    describe('the text of numbers', function() {
+
+        it('negative zero, the smallest and the largest numbers, numeric strings, more digits than a 32-bit float holds', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            let m = mk('m')
+            Object.assign(m.nodes[0], { x: -0, y: '-0', z: 5e-324, mat: -0, type: '-0' })
+            Object.assign(m.nodes[1], { x: 3.4028234663852886e38, y: -3.4028234663852886e38, z: '3.4028234663852886e38' })
+            Object.assign(m.nodes[2], { x: ' 12 ', y: '1e3', z: '.5', mat: ' 7 ', type: '+8' })
+            Object.assign(m.nodes[3], { x: 0.1, y: 1 / 3, z: 123456789.12345679 })
+            await wmv.writeVtk(m, fp)
+            assert.equal(fs.readFileSync(fp, 'utf8'), expectText('m', {
+                pts: {
+                    0: '0 0 5e-324',
+                    1: '3.4028234663852886e+38 -3.4028234663852886e+38 3.4028234663852886e+38',
+                    2: '12 1000 0.5',
+                    3: '0.1 0.3333333333333333 123456789.12345679',
+                },
+                mats: { 0: '0', 2: '7' },
+                types: { 0: '0', 2: '8' },
+            }))
+        })
+
+        it('mat and type at both ends of the 32-bit integers', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            let m = mk('m')
+            Object.assign(m.nodes[0], { mat: 2147483647, type: -2147483648 })
+            Object.assign(m.nodes[1], { mat: '-2147483648', type: '2147483647' })
+            await wmv.writeVtk(m, fp)
+            assert.equal(fs.readFileSync(fp, 'utf8'), expectText('m', { mats: { 0: '2147483647', 1: '-2147483648' }, types: { 0: '-2147483648', 1: '2147483647' } }))
+        })
+
+    })
+
+    describe('values outside the types declared in the file (float, int) are rejected before any file is opened', function() {
+
+        for (let k of ['x', 'y', 'z']) {
+            it(`${k} beyond the largest 32-bit float`, async function() {
+                let fp = path.join(mkd(), 'a.vtk')
+                for (let v of [3.402823466385289e38, -3.402823466385289e38, 1e40, '1e40', '-1e40', Number.MAX_VALUE]) {
+                    let m = mk('m')
+                    m.nodes[6][k] = v
+                    await rejectsBeforeOpen(m, fp, `invalid mnes[0].nodes[6].${k}: must be a number from -3.4028234663852886e+38 to 3.4028234663852886e+38`)
+                }
+            })
+        }
+
+        for (let k of ['mat', 'type']) {
+            it(`${k} beyond the 32-bit integers`, async function() {
+                let fp = path.join(mkd(), 'a.vtk')
+                for (let v of [2147483648, -2147483649, 3000000000, '4294967296', Number.MAX_SAFE_INTEGER]) {
+                    let m = mk('m')
+                    m.nodes[7][k] = v
+                    await rejectsBeforeOpen([mk('p'), m], fp, `invalid mnes[1].nodes[7].${k}: must be an integer from -2147483648 to 2147483647`)
+                }
+            })
+        }
+
+    })
+
+    describe('an array with one invalid element is reported at that element', function() {
+
+        it('nodes, eles and mnes', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            for (let v of [null, undefined, {}, '', [], NaN]) {
+                await rejectsBeforeOpen({ ...mk('m'), nodes: [v] }, fp, 'invalid mnes[0].nodes[0].x: must be a valid number')
+                await rejectsBeforeOpen({ ...mk('m'), eles: [v] }, fp, 'invalid mnes[0].eles[0].nodes: must be an array of 8 node numbers')
+                await rejectsBeforeOpen([v], fp, 'invalid mnes[0].nodes: must be a non-empty array')
+            }
+            await rejectsBeforeOpen([mk('p'), null], fp, 'invalid mnes[1].nodes: must be a non-empty array')
+        })
+
+    })
+
+    describe('name in the title line', function() {
+
+        let titleOf = (fp) => fs.readFileSync(fp, 'utf8').split('\n')[1]
+
+        it('up to 255 UTF-8 bytes as given, longer ones are cut at a character', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            for (let [name, title] of [
+                ['a'.repeat(255), 'a'.repeat(255)],
+                ['a'.repeat(254) + 'b' + 'c', 'a'.repeat(254) + 'b'],
+                ['測'.repeat(85), '測'.repeat(85)],
+                ['測'.repeat(100), '測'.repeat(85)],
+                ['a' + '測'.repeat(85), 'a' + '測'.repeat(84)],
+                ['a' + '😀'.repeat(64), 'a' + '😀'.repeat(63)],
+            ]) {
+                await wmv.writeVtk(mk(name), fp)
+                assert.equal(fs.readFileSync(fp, 'utf8'), expectText(title))
+                assert.ok(Buffer.byteLength(titleOf(fp)) <= 255)
+            }
+        })
+
+        it('with several meshes the title is cut, the file name is not', async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //其他平台之檔名以位元組計, 名稱長至須截短標題者其檔名必已過長而拒收
+            }
+            let fd = mkd()
+            let name = '測'.repeat(100)
+            await wmv.writeVtk([mk(name), mk('q')], path.join(fd, 'a.vtk'))
+            assert.deepEqual(fs.readdirSync(fd).sort(), ['a_q.vtk', `a_${name}.vtk`].sort())
+            assert.equal(titleOf(path.join(fd, `a_${name}.vtk`)), '測'.repeat(85))
+        })
+
+        it('a lone surrogate is rejected (it would be written as another character), a pair is kept', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            for (let name of ['a\u{d800}b', '\u{dc00}', 'a\u{d83d}']) {
+                await rejectsBeforeOpen(mk(name), fp, 'invalid mnes[0].name: must be a well-formed string without lone surrogates')
+            }
+            await wmv.writeVtk(mk('a\u{1f600}b'), fp)
+            assert.equal(titleOf(fp), 'a\u{1f600}b')
+        })
+
+    })
+
+    describe('the output file is checked before any file is opened', function() {
+
+        let MSG_FP = 'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'
+        let MSG_NM = (i) => `invalid mnes[${i}].name: must give a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)`
+
+        it('one mesh: a file name that is too long', async function() {
+            let fd = mkd()
+            await rejectsBeforeOpen(mk('m'), path.join(fd, 'a'.repeat(252) + '.vtk'), MSG_FP)
+            await rejectsBeforeOpen([mk('m')], path.join(fd, 'a'.repeat(252) + '.vtk'), MSG_FP)
+        })
+
+        it('several meshes: the name with the mesh name added is too long, although fpOut itself is not', async function() {
+            let fd = mkd()
+            let fp = path.join(fd, 'a'.repeat(249) + '.vtk')
+            await rejectsBeforeOpen([mk('p'), mk('qq')], fp, MSG_NM(1)) //249+'_p'+'.vtk'恰為255, '_qq'為256
+            await wmv.writeVtk([mk('p'), mk('q')], fp)
+            assert.deepEqual(fs.readdirSync(fd).sort(), [`${'a'.repeat(249)}_p.vtk`, `${'a'.repeat(249)}_q.vtk`])
+        })
+
+        it('the limit is counted by the platform: UTF-16 units on Windows, UTF-8 bytes elsewhere', async function() {
+            let fd = mkd()
+            await onPlatform('linux', async() => {
+                await rejectsBeforeOpen(mk('m'), path.join(fd, '測'.repeat(84) + '.vtk'), MSG_FP) //256位元組, 88個碼元
+                await rejectsBeforeOpen([mk('測'.repeat(84)), mk('q')], path.join(fd, 'a.vtk'), MSG_NM(0))
+            })
+            if (process.platform === 'win32') { //255個碼元(757位元組)寫得出, 以本機檔案系統為準
+                let one = '測'.repeat(251)
+                let p = '測'.repeat(249)
+                await wmv.writeVtk(mk('m'), path.join(fd, `${one}.vtk`))
+                await wmv.writeVtk([mk(p), mk('q')], path.join(fd, 'a.vtk'))
+                assert.deepEqual(fs.readdirSync(fd).sort(), [`${one}.vtk`, `a_${p}.vtk`, 'a_q.vtk'].sort())
+            }
+        })
+
+        it('an existing folder reached through a missing folder and ".."', async function() {
+            let fd = mkd()
+            fs.mkdirSync(path.join(fd, 'open'))
+            let fp = `${fd}${path.sep}missing${path.sep}..${path.sep}open`
+
+            //POSIX之檔案系統不先化簡'..', 中間段不存在即查無; Windows會化簡, 故以替身重現該語意
+            let real = { statSync: fs.statSync, lstatSync: fs.lstatSync }
+            for (let k of Object.keys(real)) {
+                fs[k] = function(p, ...args) {
+                    if (String(p).includes('..')) {
+                        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+                    }
+                    return real[k].call(this, p, ...args)
+                }
+            }
+            try {
+                await rejectsBeforeOpen(mk('m'), fp, 'invalid fpOut: must be a file path')
+                await rejectsBeforeOpen([mk('p'), mk('q')], fp, 'invalid fpOut: must be a file path')
+            }
+            finally {
+                Object.assign(fs, real)
+            }
+            assert.deepEqual(fs.readdirSync(fd), ['open'])
+        })
+
+        it('names that are the same file on macOS are rejected there: another normalization form', async function() {
+            let fd = mkd()
+            let mnes = [mk('caf\u{e9}'), mk('cafe\u{301}')]
+            await onPlatform('darwin', async() => {
+                await rejectsBeforeOpen(mnes, path.join(fd, 'a.vtk'), 'invalid mnes[1].name: must be unique among the output files')
+            })
+        })
+
+        it('on Windows, names that are the same file although the lower case of the whole string differs; names that can exist side by side are written', async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //以本機檔案系統為準
+            }
+            let fd = mkd()
+            await rejectsBeforeOpen([mk('\u{391}\u{3a3} 1'), mk('\u{3b1}\u{3c3} 1')], path.join(fd, 'a.vtk'), 'invalid mnes[1].name: must be unique among the output files')
+            let names = ['\u{3c3}', '\u{3c2}', '\u{df}', '\u{1e9e}', 'ss', '\u{130}', 'i', '\u{17f}', 's', '\u{212a}', 'k', '\u{e9}', 'e\u{301}']
+            await wmv.writeVtk(names.map((v) => mk(v)), path.join(fd, 'a.vtk'))
+            assert.deepEqual(fs.readdirSync(fd).sort(), names.map((v) => `a_${v}.vtk`).sort())
+            for (let v of names) {
+                assert.equal(fs.readFileSync(path.join(fd, `a_${v}.vtk`), 'utf8'), expectText(v))
+            }
+        })
+
+        it('order of the checks: mnes, fpOut, then each mesh (name, data, output file)', async function() {
+            let fd = mkd()
+            let bad = mk('m')
+            bad.nodes[0].x = 'bad'
+            await rejectsBeforeOpen([], '   ', 'invalid mnes: must be a non-empty object or array')
+            await rejectsBeforeOpen(bad, '   ', 'invalid fpOut: must be a non-blank string')
+            await rejectsBeforeOpen({ ...bad, name: 'a\nb' }, path.join(fd, 'a.vtk'), 'invalid mnes[0].name: must be a single-line string without control characters')
+            await rejectsBeforeOpen([mk('p'), { ...bad, name: 'p' }], path.join(fd, 'a.vtk'), 'invalid mnes[1].nodes[0].x: must be a valid number')
+            await rejectsBeforeOpen([mk('p'), mk('p'), bad], path.join(fd, 'a.vtk'), 'invalid mnes[1].name: must be unique among the output files')
+        })
+
+    })
+
+    describe('a failed write rejects with an Error that has a code', function() {
+
+        it('a missing folder', async function() {
+            let fd = mkd()
+            await assert.rejects(wmv.writeVtk(mk('m'), path.join(fd, 'missing', 'a.vtk')), (err) => {
+                assert.ok(err instanceof Error)
+                assert.equal(err.code, 'ENOENT')
+                assert.ok(!err.message.includes('missing'), 'the message has no path')
+                return true
+            })
+        })
+
+        //分段寫入時, 開檔失敗發生於寫入迴圈讓出事件圈之期間: 該Promise若無人接手, node預設以未處理之拒絕結束行程
+        it('a missing folder, with a file of several parts: one rejection, no unhandled one', async function() {
+            let fd = mkd()
+            let nodes = Array.from({ length: 60000 }, (_, i) => ({ x: i + 0.123456789, y: 2 * i + 0.123456789, z: 0.5, mat: i, type: 1 }))
+            let us = []
+            let onUnhandled = (err) => {
+                us.push(err)
+            }
+            process.on('unhandledRejection', onUnhandled)
+            try {
+                await assert.rejects(wmv.writeVtk({ name: 'm', nodes, eles: mk('m').eles }, path.join(fd, 'missing', 'a.vtk')), (err) => {
+                    assert.equal(err.code, 'ENOENT')
+                    return true
+                })
+                await new Promise((resolve) => setImmediate(resolve))
+            }
+            finally {
+                process.off('unhandledRejection', onUnhandled)
+            }
+            assert.equal(us.length, 0)
+            assert.deepEqual(fs.readdirSync(fd), [])
+        })
+
+        it('a target that is a link', async function() {
+            let fd = mkd()
+            let fp = path.join(fd, 'link.vtk')
+            fs.mkdirSync(path.join(fd, 'sub'))
+            try {
+                fs.symlinkSync(path.join(fd, 'sub'), fp, 'junction')
+            }
+            catch (err) {
+                this.skip() //無法建立連結之環境
+            }
+            try {
+                await assert.rejects(wmv.writeVtk(mk('m'), fp), (err) => {
+                    assert.ok(err instanceof Error)
+                    assert.equal(typeof err.code, 'string')
+                    return true
+                })
+            }
+            finally {
+                fs.rmSync(fp) //先拆除連結再由after遞迴刪除夾具
+            }
+        })
+
+    })
+
+})

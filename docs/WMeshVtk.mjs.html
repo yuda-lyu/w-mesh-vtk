@@ -47,27 +47,25 @@
         <article>
             <pre class="prettyprint source linenums"><code>import path from 'path'
 import get from 'lodash-es/get.js'
-import each from 'lodash-es/each.js'
-import map from 'lodash-es/map.js'
 import size from 'lodash-es/size.js'
 import join from 'lodash-es/join.js'
 import isestr from 'wsemi/src/isestr.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
-import isearr from 'wsemi/src/isearr.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
+import isarr1 from 'wsemi/src/isarr1.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
+import chkOrmStr from 'wsemi/src/chkOrmStr.mjs'
 import cstr from 'wsemi/src/cstr.mjs'
+import strleft from 'wsemi/src/strleft.mjs'
 import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
-import getPathParent from 'wsemi/src/getPathParent.mjs'
-import getFileTrueName from 'wsemi/src/getFileTrueName.mjs'
-import getFileNameExt from 'wsemi/src/getFileNameExt.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsBuildWriteStreamText from 'wsemi/src/fsBuildWriteStreamText.mjs'
+import { getFpMulti, isNameTooLong, getFileKey } from './_fileOut.mjs'
 
 
 //每個元素(cell)使用之節點數, 元素型態12為6面體(VTK_HEXAHEDRON)
@@ -75,6 +73,17 @@ let NODES_PER_ELE = 8
 
 //標頭名稱不得含之控制字元(換行會使名稱溢出標頭列而破壞檔案格式)
 let RE_CTRL = /[\x00-\x1f]/ // eslint-disable-line no-control-regex
+
+//標題列之內容上限(UTF-8位元組): VTK舊格式之標題列連同換行至多256
+let TITLE_MAX = 255
+
+//檔案宣告mat、type為int(32位元有號整數), 座標為float(32位元浮點), 超出範圍之值讀取端無法表示
+let INT_MIN = -2147483648
+let INT_MAX = 2147483647
+let FLOAT_MAX = 3.4028234663852886e38
+
+//每累積此字元數才寫入串流一次
+let CHUNK = 1024 * 1024
 
 
 /**
@@ -114,42 +123,66 @@ function chkName(name, i, n) {
     else if (RE_CTRL.test(name)) {
         throw new Error(`invalid ${nm}: must be a single-line string without control characters`)
     }
+    else if (chkOrmStr(name) !== null) {
+        throw new Error(`invalid ${nm}: must be a well-formed string without lone surrogates`) //寫成UTF-8時會被改寫為U+FFFD
+    }
 }
 
 
-//檢測單一mne之nodes與eles內容(於開檔前, 無效即throw, 訊息只帶索引與種類, 不回顯輸入值)
+//檢測單一mne之nodes與eles內容(於開檔前, 無效即throw, 訊息只帶索引與種類, 不回顯輸入值), 回傳已轉為數字之副本
+//  各值只讀取一次, 寫出時只用此副本: 檢測與寫出之間會讓出事件圈, 若再讀原物件, 呼叫端於其間之改動即未經檢測而寫入檔案
 function chkMne(mne, i) {
     let nm = `mnes[${i}]`
 
-    //nodes
-    let nodes = get(mne, 'nodes', [])
-    if (!isearr(nodes)) {
-        throw new Error(`nodes is not an effective array`)
+    //nodes, 以isarr1判定, 不用isearr: 其對只有一個元素而該元素為null、{}等之陣列回false, 會把「元素無效」誤報為「不是陣列」
+    let nodes = get(mne, 'nodes')
+    if (!isarr1(nodes)) {
+        throw new Error(`invalid ${nm}.nodes: must be a non-empty array`)
     }
 
     //eles
-    let eles = get(mne, 'eles', [])
-    if (!isearr(eles)) {
-        throw new Error(`eles is not an effective array`)
+    let eles = get(mne, 'eles')
+    if (!isarr1(eles)) {
+        throw new Error(`invalid ${nm}.eles: must be a non-empty array`)
     }
 
     //nd, ne
     let nd = size(nodes)
     let ne = size(eles)
 
-    //nodes, x,y,z須為有效數字(不得缺漏, 不得以0取代); mat,type缺漏時預設0, 有給則須為整數
+    //xyz, props, cells, 副本(型別陣列之初值為0)
+    let xyz = new Float64Array(3 * nd)
+    let props = { mat: new Int32Array(nd), type: new Int32Array(nd) }
+    let cells = new Uint32Array(NODES_PER_ELE * ne)
+
+    //nodes, x,y,z須為有效數字(不得缺漏, 不得以0取代); mat,type缺漏時預設0, 有給則須為整數; 皆不得超出檔案所宣告之型別
+    let ks = ['x', 'y', 'z']
     for (let j = 0; j &lt; nd; j++) {
         let node = nodes[j]
-        for (let k of ['x', 'y', 'z']) {
-            if (!isenum(get(node, k))) {
-                throw new Error(`invalid ${nm}.nodes[${j}].${k}: must be a valid number`)
+        for (let k = 0; k &lt; 3; k++) {
+            let v = get(node, ks[k])
+            if (!isenum(v)) {
+                throw new Error(`invalid ${nm}.nodes[${j}].${ks[k]}: must be a valid number`)
             }
+            v = Number(v) //數字字串轉為數字
+            if (Math.abs(v) > FLOAT_MAX) {
+                throw new Error(`invalid ${nm}.nodes[${j}].${ks[k]}: must be a number from ${-FLOAT_MAX} to ${FLOAT_MAX}`)
+            }
+            xyz[3 * j + k] = v
         }
         for (let k of ['mat', 'type']) {
             let v = get(node, k)
-            if (v !== undefined &amp;&amp; !iseint(v)) {
+            if (v === undefined) {
+                continue
+            }
+            if (!iseint(v)) {
                 throw new Error(`invalid ${nm}.nodes[${j}].${k}: must be an integer`)
             }
+            v = Number(v)
+            if (v &lt; INT_MIN || v > INT_MAX) {
+                throw new Error(`invalid ${nm}.nodes[${j}].${k}: must be an integer from ${INT_MIN} to ${INT_MAX}`)
+            }
+            props[k][j] = v
         }
     }
 
@@ -160,17 +193,59 @@ function chkMne(mne, i) {
             throw new Error(`invalid ${nm}.eles[${j}].nodes: must be an array of ${NODES_PER_ELE} node numbers`)
         }
         for (let k = 0; k &lt; NODES_PER_ELE; k++) {
-            if (!iseint(vs[k], { min: 1, max: nd })) {
+            let v = vs[k]
+            if (!iseint(v, { min: 1, max: nd })) {
                 throw new Error(`invalid ${nm}.eles[${j}].nodes[${k}]: must be a node number (an integer from 1 to the number of nodes)`)
             }
+            cells[NODES_PER_ELE * j + k] = Number(v) - 1 //外部ele給予nodes是1開頭, vtk是0開頭, 故須-1
         }
     }
 
+    return { nd, ne, xyz, props, cells }
 }
 
 
-//寫入單一已檢測之mne, 先寫入同資料夾之暫存檔, 完整寫完後才取代目標檔, 失敗則刪除暫存檔(目標檔維持原狀, 不留半份檔案)
-async function writeVtkCore(mne, name, fpOut) {
+//依序產生檔案之各行(不含換行), data為chkMne回傳之副本
+function* genLines(title, data) {
+    let { nd, ne, xyz, props, cells } = data
+
+    yield `# vtk DataFile Version 4.2`
+    yield title
+    yield `ASCII`
+    yield `DATASET UNSTRUCTURED_GRID`
+
+    yield `POINTS ${nd} float`
+    for (let j = 0; j &lt; nd; j++) {
+        yield `${xyz[3 * j]} ${xyz[3 * j + 1]} ${xyz[3 * j + 2]}`
+    }
+
+    yield `CELLS ${ne} ${(NODES_PER_ELE + 1) * ne}` //每個cell使用8節點, 開頭須給8, 故每行有9個數字
+    for (let j = 0; j &lt; ne; j++) {
+        yield `${NODES_PER_ELE} ${join(cells.subarray(NODES_PER_ELE * j, NODES_PER_ELE * (j + 1)), ' ')}`
+    }
+
+    yield `CELL_TYPES ${ne}`
+    for (let j = 0; j &lt; ne; j++) {
+        yield `12` //元素型態12, 為6面體(VTK_HEXAHEDRON)
+    }
+
+    yield `POINT_DATA ${nd}`
+    for (let k of ['mat', 'type']) {
+        yield `SCALARS ${k} int 1` //mat與type為整數, 1為提供1數字
+        yield `LOOKUP_TABLE default` //舊版須讀取head
+        for (let j = 0; j &lt; nd; j++) {
+            yield `${props[k][j]}`
+        }
+    }
+}
+
+
+//讓出事件圈一次, 使已交給串流之內容得以寫出
+let nextTurn = () => new Promise((resolve) => setImmediate(resolve))
+
+
+//寫入單一已檢測之網格(data為chkMne回傳之副本, fpAbs為絕對路徑), 先寫入同資料夾之暫存檔, 完整寫完後才取代目標檔, 失敗則刪除暫存檔(目標檔維持原狀, 不留半份檔案)
+async function writeVtkCore(title, data, fpAbs) {
 
     // let t = `
 
@@ -234,13 +309,6 @@ async function writeVtkCore(mne, name, fpOut) {
 
     // `
 
-    //nodes, eles, 已由chkMne檢測
-    let nodes = get(mne, 'nodes', [])
-    let eles = get(mne, 'eles', [])
-
-    //fpAbs, 暫存檔與取代皆用同一解析後路徑(fpOut含..時, 以未解析之路徑取代會多建中間資料夾或失敗)
-    let fpAbs = path.resolve(fpOut)
-
     //fpTmp, 與目標檔同資料夾(同磁碟, rename才為原子取代)
     //檔名由genTmpFilePath截短前綴, 使輸出檔名接近單段上限(255)者亦寫得出; 不可改為「輸出檔名+隨機碼」相接(會超過上限)
     let fpTmp = genTmpFilePath('tmp', { fd: path.dirname(fpAbs), prefix: `${path.basename(fpAbs)}.` })
@@ -251,89 +319,31 @@ async function writeVtkCore(mne, name, fpOut) {
     //create
     let pm = bdw.create(fpTmp)
 
-    //write, 內容已由chkMne檢測; 寫入階段若仍同步拋錯(如串流之write同步拋錯)亦不使例外直接跳出, 改走下方同一條清理路徑(結束串流、刪除暫存檔、再拋出)
-    let err = null
+    //write, 每累積CHUNK個字元才寫入一次並讓出事件圈: 逐行寫入會為每一行各留一筆待寫之紀錄, 不讓出則整份輸出都留在記憶體
+    //  串流之待寫量未受限制(fsBuildWriteStreamText不提供等候寫出), 磁碟慢於組成文字時仍會累積
+    //  寫入階段若同步拋錯(如串流之write同步拋錯)亦不使例外直接跳出, 改走下方同一條清理路徑(結束串流、刪除暫存檔、再拋出)
+    //  bErr記是否失敗, 不以err之值判斷: 拋出之值可為null、undefined, 以值判斷會把寫了一半之檔當成完成而取代目標檔
+    let bErr = false
+    let err
     try {
-        bdw.write(`# vtk DataFile Version 4.2`)
-        bdw.write(`${name}`)
-        bdw.write(`ASCII`)
-        bdw.write(`DATASET UNSTRUCTURED_GRID`)
-
-        //nd
-        let nd = size(nodes)
-        // console.log('nd', nd)
-
-        //ne
-        let ne = size(eles)
-        // console.log('ne', ne)
-
-        bdw.write(`POINTS ${nd} float`)
-
-        each(nodes, (node) => {
-            // console.log('node', node)
-            // => node {
-            //   indn: 5859,
-            //   key: '23-95-1',
-            //   x: 313850,
-            //   y: 2732050,
-            //   z: -20,
-            //   mat: 1,
-            //   active: 0
-            // }
-            let vs = [
-                Number(get(node, 'x')), //已檢測為有效數字, 數字字串轉為數字
-                Number(get(node, 'y')),
-                Number(get(node, 'z')),
-            ]
-            let t = join(vs, ' ')
-            bdw.write(t)
-        })
-
-        bdw.write(`CELLS ${ne} ${(NODES_PER_ELE + 1) * ne}`) //每個cell使用8節點, 開頭須給8, 故每行有9個數字
-
-        each(eles, (ele) => {
-            // console.log('ele', ele)
-            // => ele {
-            //   inde: 2136,
-            //   nodes: [
-            //      53023,  53285,
-            //      53286,  53024,
-            //     131885, 132147,
-            //     132148, 131886
-            //   ],
-            //   mat: 4
-            // }
-            let vs = get(ele, 'nodes')
-            vs = map(vs, (v) => {
-                return Number(v) - 1 //外部ele給予nodes是1開頭, vtk是0開頭, 故須-1
-            })
-            let t = join(vs, ' ')
-            t = `${NODES_PER_ELE} ${t}`
-            bdw.write(t)
-
-        })
-
-        bdw.write(`CELL_TYPES ${ne}`)
-
-        each(eles, (ele) => {
-            bdw.write(`12`) //元素型態12, 為6面體(VTK_HEXAHEDRON)
-        })
-
-        bdw.write(`POINT_DATA ${nd}`)
-
-        bdw.write(`SCALARS mat int 1`) //mat為整數, 1為提供1數字
-        bdw.write(`LOOKUP_TABLE default`) //舊版須讀取head
-        each(nodes, (node) => {
-            bdw.write(Number(get(node, 'mat', 0)))
-        })
-
-        bdw.write(`SCALARS type int 1`) //type為整數, 1為提供1數字
-        bdw.write(`LOOKUP_TABLE default`) //舊版須讀取head
-        each(nodes, (node) => {
-            bdw.write(Number(get(node, 'type', 0)))
-        })
+        let ts = []
+        let n = 0
+        for (let t of genLines(title, data)) {
+            ts.push(t)
+            n += t.length + 1
+            if (n >= CHUNK) {
+                bdw.write(join(ts, '\n'))
+                ts = []
+                n = 0
+                await nextTurn()
+            }
+        }
+        if (n > 0) {
+            bdw.write(join(ts, '\n'))
+        }
     }
     catch (e) {
+        bErr = true
         err = e
     }
 
@@ -345,14 +355,15 @@ async function writeVtkCore(mne, name, fpOut) {
         await pm
     }
     catch (e) {
-        if (err === null) {
+        if (!bErr) {
+            bErr = true
             err = e
         }
     }
     await pmEnd
 
     //寫入失敗, 刪除暫存檔(目標檔不動)
-    if (err !== null) {
+    if (bErr) {
         fsDeleteFileSafe(fpTmp)
         throw err
     }
@@ -370,23 +381,30 @@ async function writeVtkCore(mne, name, fpOut) {
 /**
  * 輸出數據至Vtk檔案
  *
- * 全部檢測(含各mne之名稱、nodes與eles內容及輸出檔案路徑)先於開檔，無效即throw Error(reject)，不建立任何檔案，錯誤訊息只帶參數名、索引與種類，不回顯輸入值：
- * (1)mnes須為有效物件或陣列，訊息'mnes is not an effective object or array'，其內各物件之nodes與eles須為有效陣列，訊息'nodes is not an effective array'、'eles is not an effective array'
- * (2)fpOut須為非空字串且不含NUL，不得為既存資料夾或以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a non-blank string'、'invalid fpOut: must be a file path'；Windows上路徑之任一段名稱以點或半形空白結尾、或為不帶副檔名之保留名(如nul)時，訊息'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'
- * (3)各node之x、y、z須為有效數字(數字或十進位數字字串，去頭尾空白後轉為數字再寫出；缺漏、null、NaN、Infinity、非數字字串、布林、物件等無效，缺漏不以0取代)，訊息'invalid mnes[i].nodes[j].x: must be a valid number'
- * (4)各node之mat、type缺漏(undefined)時寫入0，有給則須為整數(整數字串轉為整數再寫出)，訊息'invalid mnes[i].nodes[j].mat: must be an integer'
- * (5)各ele之nodes須為8個節點編號之陣列(缺漏或個數不符無效)，各節點編號須為1至節點數之整數(整數字串亦可)，訊息'invalid mnes[i].eles[j].nodes: must be an array of 8 node numbers'、'invalid mnes[i].eles[j].nodes[k]: must be a node number (an integer from 1 to the number of nodes)'
- * (6)name缺漏、為空字串或非字串時，改用mnes內1開頭之序號字串(如第2個為'2')；輸入單個物件(或陣列只有1個物件)時，name只寫入標頭列，不得含控制字元(含換行)，訊息'invalid mnes[i].name: must be a single-line string without control characters'；輸入多個物件時，name用於輸出檔名，須為單一檔名(不含路徑分隔字元、'.'與'..'、控制字元與&lt;>:"|?*，結尾非點或空白，非Windows保留裝置名，同wsemi之chkPath之segment規則)，訊息'invalid mnes[i].name: must be a single file or folder name (...)'(含NUL字元者為'invalid mnes[i].name: must not contain a NUL character')，且各輸出檔(Windows與macOS不分大小寫)不得相同，訊息'invalid mnes[i].name: must be unique among the output files'，輸出檔亦不得為既存資料夾，訊息'invalid mnes[i].name: must not match an existing folder'
+ * 全部檢測先於開檔，無效即throw Error(reject)，不建立任何檔案，錯誤訊息只帶參數名、索引與種類，不回顯輸入值。檢測依下列次序，回報最先遇到者：
+ * (1)mnes須為非空物件或非空陣列，訊息'invalid mnes: must be a non-empty object or array'
+ * (2)fpOut須為非空且非純空白字串、不含NUL，解析後不得為既存資料夾，亦不得以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a non-blank string'、'invalid fpOut: must be a file path'；Windows上路徑之任一段名稱以點或半形空白結尾、或為不帶副檔名之保留名(如nul)時，訊息'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'；輸入單個物件時檔名不得過長(Windows為255個UTF-16碼元，其他平台為255個UTF-8位元組)，訊息'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'
+ * (3)其後各mne依序檢測name、nodes、eles與輸出檔，全部mne通過後才開始寫檔
+ * (4)name缺漏、為空字串或非字串時，改用mnes內1開頭之序號字串(如第2個為'2')；輸入單個物件(或陣列只有1個物件)時，name只寫入標題列，不得含控制字元(含換行)與孤立之代理碼元，訊息'invalid mnes[i].name: must be a single-line string without control characters'、'invalid mnes[i].name: must be a well-formed string without lone surrogates'；輸入多個物件時，name用於輸出檔名，須為單一檔名(不含路徑分隔字元、'.'與'..'、控制字元與&lt;>:"|?*，結尾非點或空白，非Windows保留裝置名，同wsemi之chkPath之segment規則)，訊息'invalid mnes[i].name: must be a single file or folder name (...)'(含NUL字元者為'invalid mnes[i].name: must not contain a NUL character')
+ * (5)nodes與eles須為非空陣列，訊息'invalid mnes[i].nodes: must be a non-empty array'、'invalid mnes[i].eles: must be a non-empty array'
+ * (6)各node之x、y、z須為有效數字(數字或十進位數字字串，去頭尾空白後轉為數字再寫出；缺漏、null、NaN、Infinity、非數字字串、布林、物件等無效，缺漏不以0取代)，訊息'invalid mnes[i].nodes[j].x: must be a valid number'；檔案宣告座標為32位元浮點，絕對值超過其最大值者無效，訊息'invalid mnes[i].nodes[j].x: must be a number from -3.4028234663852886e+38 to 3.4028234663852886e+38'(精度高於32位元浮點者照寫原數字)
+ * (7)各node之mat、type缺漏(undefined)時寫入0，有給則須為整數(整數字串轉為整數再寫出)，訊息'invalid mnes[i].nodes[j].mat: must be an integer'；檔案宣告兩者為32位元有號整數，超出範圍者無效，訊息'invalid mnes[i].nodes[j].mat: must be an integer from -2147483648 to 2147483647'
+ * (8)各ele之nodes須為8個節點編號之陣列(缺漏或個數不符無效)，各節點編號須為1至節點數之整數(整數字串亦可)，訊息'invalid mnes[i].eles[j].nodes: must be an array of 8 node numbers'、'invalid mnes[i].eles[j].nodes[k]: must be a node number (an integer from 1 to the number of nodes)'
+ * (9)輸入多個物件時，各輸出檔之檔名不得過長(上限同fpOut)，訊息'invalid mnes[i].name: must give a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'；不得為既存資料夾，訊息'invalid mnes[i].name: must not match an existing folder'；各輸出檔不得為同一檔(Windows不分大小寫，macOS不分大小寫與Unicode正規化形式)，訊息'invalid mnes[i].name: must be unique among the output files'
+ *
+ * 全部檢測、fpOut轉為絕對路徑與資料之複製，皆於呼叫當下同步完成：呼叫後再改動mnes之內容或改變工作目錄，不影響寫出之內容與位置
  *
  * 輸入單個物件(或陣列只有1個物件)時寫入fpOut；輸入多個物件時，第i個寫入「fpOut之資料夾/fpOut之檔名(不含副檔名)_name.副檔名」，fpOut無副檔名時為「…_name」(結尾不帶點)
  *
- * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名以輸出檔名起首〔過長者截短〕，副檔名為.tmp)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
+ * 標題列(檔案第2行)寫入name，VTK舊格式之標題列連同換行至多256，故name超過255個UTF-8位元組者截短後寫入(不拆開字元)，不影響輸出檔名
  *
- * 寫入(I/O)失敗時reject，其值為wsemi之fs系函數之錯誤說明字串(不帶輸入值)；檢測失敗時reject Error
+ * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名以輸出檔名起首〔過長者截短，含暫存檔名不接受之字元&lt;>:"|?*與反斜線者不帶此前綴〕，副檔名為.tmp)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
+ *
+ * 寫入(I/O)失敗時reject帶code之Error(wsemi之fs系函數所回報，如code為'ENOENT'、'EPERM')，訊息不帶輸入值；唯fpOut為Windows之裝置路徑時，reject說明字串'invalid fp: must be a file path'(wsemi之fsBuildWriteStreamText所回報)；檢測失敗時reject Error；輸入資料之存取器(getter)拋錯時，以其所拋之值原樣reject
  *
  * @param {Object|Array} mnes 輸入數據物件或陣列，輸入物件須包含name(選填)、nodes、eles，nodes各元素為{x,y,z,mat,type}，eles各元素為{nodes}(8個節點編號，1開頭)，輸入陣列時則各元素為物件(name、nodes、eles)
- * @param {String} fpOut 輸入儲存檔案位置字串
- * @return {Promise} 回傳Promise，resolve回傳undefined(全部檔案寫完且已取代目標檔)，reject回傳錯誤(Error或錯誤說明字串)
+ * @param {String} fpOut 輸入儲存檔案位置字串，相對路徑以呼叫當下之工作目錄解析
+ * @return {Promise} 回傳Promise，resolve回傳undefined(全部檔案寫完且已取代目標檔)，reject回傳Error(例外：輸入資料之存取器所拋之值原樣回傳，裝置路徑為說明字串)
  * @example
  *
  * let name = 'abc'
@@ -407,8 +425,8 @@ async function writeVtkCore(mne, name, fpOut) {
 async function writeVtk(mnes, fpOut) {
 
     //check
-    if (!iseobj(mnes) &amp;&amp; !isearr(mnes)) {
-        throw new Error(`mnes is not an effective object or array`)
+    if (!iseobj(mnes) &amp;&amp; !isarr1(mnes)) {
+        throw new Error(`invalid mnes: must be a non-empty object or array`)
     }
     if (iseobj(mnes)) {
         mnes = [mnes]
@@ -419,20 +437,28 @@ async function writeVtk(mnes, fpOut) {
     if (msg !== '') {
         throw new Error(msg)
     }
-    if (/[\\/]$/.test(fpOut) || fsIsFolder(fpOut)) {
+
+    //fpAbs, 於呼叫當下解析, 其後之檢測、暫存檔與取代皆用此路徑: 分次解析者其間工作目錄改變即檢測與寫入不同位置, 且含..者須以解析後之位置判定是否為資料夾
+    let fpAbs = path.resolve(fpOut)
+    if (/[\\/]$/.test(fpOut) || fsIsFolder(fpAbs)) {
         throw new Error(`invalid fpOut: must be a file path`)
     }
 
-    //check fpOut, 名稱不為Windows所接受者: 不檢測亦會於取代時失敗, 惟已寫完整份暫存檔(以解析後之路徑檢測, 因實際取代者為該路徑; 非Windows不拒)
-    msg = chkPath(path.resolve(fpOut), 'fpOut', { winName: true })
+    //check fpOut, 名稱不為Windows所接受者: 不檢測亦會於取代時失敗, 惟已寫完整份暫存檔(非Windows不拒)
+    msg = chkPath(fpAbs, 'fpOut', { winName: true })
     if (msg !== '') {
         throw new Error(msg)
     }
 
-    //plans, 先檢測全部並決定各檔之名稱與路徑, 之後才開始寫檔
+    //check fpOut, 檔名過長者亦同(多筆時檔名另加_name, 於下方逐筆檢測)
     let n = size(mnes)
+    if (n === 1 &amp;&amp; isNameTooLong(fpAbs, path, process.platform)) {
+        throw new Error(`invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)`)
+    }
+
+    //plans, 先檢測全部並決定各檔之標題、資料副本與路徑, 之後才開始寫檔; 至此皆為同步, 呼叫端於呼叫後之改動不影響寫出之內容
     let plans = []
-    let fps = new Set()
+    let keys = new Set()
     for (let i = 0; i &lt; n; i++) {
         let mne = mnes[i]
 
@@ -443,37 +469,37 @@ async function writeVtk(mnes, fpOut) {
         }
         chkName(name, i, n)
 
-        //mne
-        chkMne(mne, i)
+        //data
+        let data = chkMne(mne, i)
 
         //fp
-        let fp = fpOut
+        let fp = fpAbs
         if (n > 1) {
-            let fd = getPathParent(fpOut)
-            let ftn = getFileTrueName(fpOut)
-            let ext = getFileNameExt(fpOut)
-            fp = path.resolve(fd, ext === '' ? `${ftn}_${name}` : `${ftn}_${name}.${ext}`) //fpOut無副檔名時不留結尾之點(Windows不接受以點結尾之名稱)
+            fp = getFpMulti(fpAbs, name, path)
+            if (isNameTooLong(fp, path, process.platform)) {
+                throw new Error(`invalid mnes[${i}].name: must give a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)`)
+            }
             if (fsIsFolder(fp)) {
                 throw new Error(`invalid mnes[${i}].name: must not match an existing folder`)
             }
         }
 
-        //重複(Windows與macOS之檔案系統預設不分大小寫)
-        let key = path.resolve(fp)
-        if (process.platform === 'win32' || process.platform === 'darwin') {
-            key = key.toLowerCase()
-        }
-        if (fps.has(key)) {
+        //重複
+        let key = getFileKey(fp, process.platform)
+        if (keys.has(key)) {
             throw new Error(`invalid mnes[${i}].name: must be unique among the output files`)
         }
-        fps.add(key)
+        keys.add(key)
 
-        plans.push({ mne, name, fp })
+        //title, 標題只供人閱讀, 過長者截短而不拒絕(依位元組計, 不拆開字元)
+        let title = strleft(name, TITLE_MAX, { byUtf8Bytes: true })
+
+        plans.push({ title, data, fp })
     }
 
     //pmSeries
     await pmSeries(plans, async(plan) => {
-        await writeVtkCore(plan.mne, plan.name, plan.fp)
+        await writeVtkCore(plan.title, plan.data, plan.fp)
     })
 
 }
@@ -511,7 +537,7 @@ export default WMeshVtk
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 08:45:27 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 06:17:18 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

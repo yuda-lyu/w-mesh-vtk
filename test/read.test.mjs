@@ -20,19 +20,47 @@ describe('read', function() {
         }
     })
 
-    it('readVtk does not write to the console', async function() {
+    it('readVtk writes nothing to the console, stdout or stderr', async function() {
+        let ks = ['log', 'info', 'warn', 'error']
+        let real = {}
         let logs = []
-        let log = console.log
-        console.log = (...vs) => {
-            logs.push(vs)
+        for (let k of ks) {
+            real[k] = console[k]
+            console[k] = (...vs) => {
+                logs.push([k, ...vs])
+            }
         }
+        let outs = [process.stdout, process.stderr]
+        let writes = outs.map((s) => s.write)
+        outs.forEach((s, i) => {
+            s.write = (v) => {
+                logs.push([i === 0 ? 'stdout' : 'stderr', String(v)])
+                return true
+            }
+        })
+        let got = []
         try {
             await wmv.readVtk('x.vtk').catch(() => {})
+            got = logs.slice()
+
+            //對照: 六種輸出皆會被記到
+            for (let k of ks) {
+                console[k](k)
+            }
+            for (let s of outs) {
+                s.write('x')
+            }
         }
         finally {
-            console.log = log
+            for (let k of ks) {
+                console[k] = real[k]
+            }
+            outs.forEach((s, i) => {
+                s.write = writes[i]
+            })
         }
-        assert.deepStrictEqual(logs, [])
+        assert.deepStrictEqual(got, [])
+        assert.deepStrictEqual(logs.map((v) => v[0]), [...ks, 'stdout', 'stderr'])
     })
 
 })
