@@ -1,3 +1,6 @@
+import chkPath from 'wsemi/src/chkPath.mjs'
+
+
 //本檔為內部使用, 不對外匯出: 輸出檔之檔名推導與名稱判定, path與platform由呼叫端給, 供測試以path.posix、path.win32與各平台驗證
 
 
@@ -24,6 +27,18 @@ let isNameTooLong = (fpAbs, path, platform) => {
 }
 
 
+//chkFpWrite, 輸出檔(絕對路徑)是否為wsemi之寫檔函數只看路徑文字即拒收者, 回傳說明字串(參數名為name), 可用者為''
+//  各平台: 含孤立之代理碼元(系統以U+FFFD取代, 不同之路徑可落在同一檔)
+//  Windows另含: 裝置路徑與具名管道, 檔名含控制字元或<>:"|?*. 檔名前加'_'再判: chkPath之file連nul.txt等帶副檔名之保留名亦拒收, 而其寫得出
+//  其他平台不用chkPath之file: 其不分平台皆以Windows之規則判定檔名, 會拒收該處合法之名稱(如含冒號者)
+let chkFpWrite = (fpAbs, name, platform) => {
+    if (platform !== 'win32') {
+        return chkPath(fpAbs, name, { wellFormed: true })
+    }
+    return chkPath(fpAbs.replace(/[^\\/]+$/, '_$&'), name, { file: true, platform })
+}
+
+
 //getFileKey, 判定兩個輸出檔是否為同一檔之鍵
 //  Windows: 逐字元之小寫與大寫皆同者視為同名. 以實際建檔核對(NTFS): 只差大小寫者全數涵蓋, 而可並存者(如ß與ẞ、K〔U+212A〕與k、σ與ς)不誤拒
 //  須逐字元轉換: 整串toLowerCase()依前後文轉換(字尾之Σ轉為ς), 會使NTFS視為同名之'ΑΣ'與'ασ'得到不同之鍵而漏判, 後寫者即取代先寫者
@@ -40,4 +55,4 @@ let getFileKey = (fpAbs, platform) => {
 }
 
 
-export { NAME_MAX, getFpMulti, isNameTooLong, getFileKey }
+export { NAME_MAX, getFpMulti, isNameTooLong, chkFpWrite, getFileKey }

@@ -108,17 +108,18 @@ test()
 
 - 呼叫當下即完成全部檢測並複製輸入資料,其後再改動 `nodes`、`eles` 或改變工作目錄,不影響寫出之內容與位置.
 - 輸入無效時 reject `Error`,不建立任何檔案;訊息指出參數名與索引,不含輸入值.各項規則見〈Documentation〉之 `writeVtk`.
-- 檔案寫不出時 reject 帶 `code` 之 `Error`(如資料夾不存在為 `ENOENT`,目標被占用為 `EPERM`),訊息不含路徑;原有之目標檔維持原狀.唯 `fpOut` 為 Windows 裝置路徑時,reject 字串 `invalid fp: must be a file path`.
+- 檔案寫不出時 reject 帶 `code` 之 `Error`(如資料夾不存在為 `ENOENT`,目標被占用為 `EPERM`),訊息不含路徑;原有之目標檔維持原狀.
 
 ## 已知限制
 
-- 記憶體:除使用端自有之 `nodes`、`eles` 外,寫出時另存一份數值副本,輸出文字每滿約 1 MB 寫一次.底層串流不等候前一段寫完,故待寫量沒有上限:磁碟慢於組成文字時,最多累積至整份輸出.於 Windows 11、Node 26 之量測(寫入本機磁碟,各一次):
+- 記憶體:除使用端自有之 `nodes`、`eles` 外,寫出時另存一份數值副本(每個節點與每個元素各 32 位元組);輸出文字每滿約 1 MB 為一段,前一段寫出後才寫入下一段,故磁碟再慢,等待寫出之文字也只有一段.於 Windows 11、Node 26 之量測(寫入本機磁碟,3～14 次之中位數;因垃圾回收之時機,各次可相差約兩成):
 
   | 節點數 | 元素數 | 輸出檔 | 寫出所增加之記憶體 | 行程記憶體最高值 |
   | --- | --- | --- | --- | --- |
-  | 50,000 | 43,659 | 4.2 MB | 38 MB | 137 MB |
-  | 100,000 | 92,169 | 8.8 MB | 54 MB | 161 MB |
-  | 200,000 | 189,189 | 18.7 MB | 87 MB | 236 MB |
+  | 50,000 | 43,659 | 4.3 MB | 39 MB | 138 MB |
+  | 100,000 | 92,169 | 8.9 MB | 77 MB | 188 MB |
+  | 200,000 | 189,189 | 18.8 MB | 92 MB | 243 MB |
+  | 600,000 | 577,269 | 58.7 MB | 144 MB | 403 MB |
 
 - 精度:檔案宣告座標為 `float`(32 位元浮點).寫出之文字為輸入值(雙精度)之全部位數,讀取端以 32 位元儲存者,約第 8 位有效數字起會捨入.
 - 標題:`name` 寫入檔案第 2 行;該行連同換行至多 256,故超過 255 個 UTF-8 位元組者只寫入前段,輸出檔名不受影響.
@@ -126,6 +127,12 @@ test()
 - 輸出檔是否同名之判定,於 Windows 以實際建檔核對:會互相覆蓋者全數拒收,另有少數只差大小寫而 Windows 視為不同檔之名稱(如 `Ǆ` 與 `ǅ`,以及較新之 Unicode 文字)也會拒收.macOS 依其檔案系統之規則(不分大小寫與 Unicode 正規化形式)判定,尚未於實機核對.
 
 ## Breaking changes
+### Later than 1.0.95
+
+* An `fpOut` with a lone surrogate in any part of its path is rejected with `invalid fpOut: must not contain a lone surrogate` before any file is created. Before, with a wsemi older than 1.9.132, the file was written under another name, with U+FFFD in place of that character. *What to do*: remove it, for example with `fpOut.toWellFormed()`.
+* On Windows, an `fpOut` whose file name holds a control character or one of `<>:"|?*`, or that is a device path or a named pipe, is rejected with `invalid fpOut: must be a file path` before any file is created. Such an `fpOut` could not be written before either, but the message depended on the version of wsemi (`invalid fp: must be a file path`, `invalid fpNew: must be a file path` or `operation failed (code ENOENT)`), and for a file name it came only after a whole temporary file had been written. *What to do*: change the code that compares those messages or reads `err.code`; use a file name without these characters.
+* When a file cannot be written, the promise always rejects with an `Error`. Before, some failures rejected with a plain string, for example `invalid fpNew: must be a file path`. *What to do*: read `err.message` instead of comparing `err` with a string.
+
 ### Later than 1.0.94
 
 * Three messages have a new text and now name the parameter. *What to do*: change the code that compares them.
@@ -161,7 +168,7 @@ Valid input made of numbers is written byte for byte as before (the full sample 
   * `fpOut` must be a non-empty string that is not an existing folder and does not end with a path separator.
 * Each file is replaced as a whole: it is written to a temporary file in the same folder (its name starts with the target name and ends with `.tmp`; the target name is cut when it is too long, and left out when it has one of `<>:"|?*` or a backslash), which replaces the target only after it has been written completely and closed. On any failure the temporary file is removed and the previous target is left as it was, so no half-written file remains. A target that is a link (symbolic link, junction) cannot be replaced and is rejected (before, the write went through the link). With several meshes each file is replaced on its own.
 * `readVtk` (not implemented) now rejects with `Error('readVtk is not implemented')`; before, it printed a message to the console and resolved `null`.
-* The `Promise` of `writeVtk` still resolves `undefined`; when a file cannot be written it rejects with what the file-system helpers of wsemi report, now an `Error` with a `code` (see 〈用法〉), in older versions its text only.
+* The `Promise` of `writeVtk` still resolves `undefined`; when a file cannot be written it rejects with what the file-system helpers of wsemi report, now an `Error`, with a `code` when it comes from the file system (see 〈用法〉), in older versions its text only.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-mesh-vtk/global.html).

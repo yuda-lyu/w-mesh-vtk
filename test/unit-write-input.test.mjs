@@ -468,6 +468,45 @@ describe('unit-write-input', function() {
             assert.deepEqual(fs.readdirSync(fd), ['open'])
         })
 
+        it('a lone surrogate in fpOut is rejected (the file would get another name), in the file name and in a folder name; a pair, or one in a segment that ".." removes, is accepted', async function() {
+            let fd = mkd()
+            let msg = 'invalid fpOut: must not contain a lone surrogate'
+            for (let v of ['a\u{d800}b.vtk', '\u{dc00}.vtk', 'a\u{d83d}', `p\u{d800}${path.sep}a.vtk`]) {
+                await rejectsBeforeOpen(mk('m'), `${fd}${path.sep}${v}`, msg)
+                await rejectsBeforeOpen([mk('p'), mk('q')], `${fd}${path.sep}${v}`, msg)
+            }
+            assert.deepEqual(fs.readdirSync(fd), [])
+            await wmv.writeVtk(mk('m'), path.join(fd, 'a\u{1f600}.vtk'))
+            await wmv.writeVtk(mk('m'), `${fd}${path.sep}p\u{d800}${path.sep}..${path.sep}b.vtk`)
+            assert.deepEqual(fs.readdirSync(fd).sort(), ['a\u{1f600}.vtk', 'b.vtk'])
+        })
+
+        it('on Windows, a file name with a character that is not allowed there, a device path and a pipe are rejected under the name fpOut, with nothing written', async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //其他平台之合法名稱
+            }
+            let fd = mkd()
+            let vs = [
+                ...['a?.vtk', 'a.vtk:x', 'a<b.vtk', 'a>b.vtk', 'a|b.vtk', 'a"b.vtk', 'a*', 'a\u{1}.vtk', '\u{1f}'].map((v) => `${fd}\\${v}`),
+                '\\\\.\\w-mesh-vtk-test', '\\\\?\\GLOBALROOT\\w-mesh-vtk-test\\a.vtk', '\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\a.vtk',
+                '\\\\.\\pipe\\w-mesh-vtk-test', '\\\\127.0.0.1\\pipe\\w-mesh-vtk-test',
+            ]
+            for (let v of vs) {
+                await rejectsBeforeOpen(mk('m'), v, 'invalid fpOut: must be a file path')
+                await rejectsBeforeOpen([mk('p'), mk('q')], v, 'invalid fpOut: must be a file path')
+            }
+            for (let v of ['p?\\a.vtk', 'p\u{1}\\a.vtk']) {
+                await rejectsBeforeOpen(mk('m'), `${fd}\\${v}`, 'invalid fpOut: must not contain a parent folder name with control characters or <>:"|?*')
+            }
+            assert.deepEqual(fs.readdirSync(fd), [])
+
+            //寫得出者照寫: 帶副檔名之保留名, 長路徑與裝置前綴之磁碟路徑
+            for (let v of [path.join(fd, 'con.vtk'), `\\\\?\\${path.join(fd, 'b.vtk')}`, `\\\\.\\${path.join(fd, 'c.vtk')}`]) {
+                await wmv.writeVtk(mk('m'), v)
+            }
+            assert.deepEqual(fs.readdirSync(fd).sort(), ['b.vtk', 'c.vtk', 'con.vtk'])
+        })
+
         it('names that are the same file on macOS are rejected there: another normalization form', async function() {
             let fd = mkd()
             let mnes = [mk('caf\u{e9}'), mk('cafe\u{301}')]
@@ -499,6 +538,21 @@ describe('unit-write-input', function() {
             await rejectsBeforeOpen({ ...bad, name: 'a\nb' }, path.join(fd, 'a.vtk'), 'invalid mnes[0].name: must be a single-line string without control characters')
             await rejectsBeforeOpen([mk('p'), { ...bad, name: 'p' }], path.join(fd, 'a.vtk'), 'invalid mnes[1].nodes[0].x: must be a valid number')
             await rejectsBeforeOpen([mk('p'), mk('p'), bad], path.join(fd, 'a.vtk'), 'invalid mnes[1].name: must be unique among the output files')
+        })
+
+        it('order of the checks of fpOut: a lone surrogate is reported last, so an fpOut with another fault has the message it had', async function() {
+            let fd = mkd()
+            let bad = { ...mk('m'), nodes: null }
+            await rejectsBeforeOpen([], `${fd}${path.sep}a\u{d800}.vtk`, 'invalid mnes: must be a non-empty object or array')
+            await rejectsBeforeOpen(mk('m'), '\u{d800}\x00', 'invalid fpOut: must not contain a NUL character')
+            await rejectsBeforeOpen(mk('m'), `a\u{d800}${path.sep} ${path.sep}a.vtk`, 'invalid fpOut: must not contain a blank path segment')
+            await rejectsBeforeOpen(mk('m'), `${fd}${path.sep}a\u{d800}${path.sep}`, 'invalid fpOut: must be a file path')
+            await rejectsBeforeOpen(mk('m'), `${fd}${path.sep}\u{d800}${'a'.repeat(255)}`, MSG_FP)
+            if (process.platform === 'win32') {
+                await rejectsBeforeOpen(mk('m'), `${fd}\\a\u{d800}.`, 'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space')
+                await rejectsBeforeOpen(mk('m'), `${fd}\\${'a'.repeat(255)}?`, MSG_FP)
+            }
+            await rejectsBeforeOpen(bad, `${fd}${path.sep}a\u{d800}.vtk`, 'invalid fpOut: must not contain a lone surrogate') //先於各mne
         })
 
     })

@@ -18,7 +18,7 @@ import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsBuildWriteStreamText from 'wsemi/src/fsBuildWriteStreamText.mjs'
-import { getFpMulti, isNameTooLong, getFileKey } from './_fileOut.mjs'
+import { getFpMulti, isNameTooLong, chkFpWrite, getFileKey } from './_fileOut.mjs'
 
 
 //每個元素(cell)使用之節點數, 元素型態12為6面體(VTK_HEXAHEDRON)
@@ -35,7 +35,7 @@ let INT_MIN = -2147483648
 let INT_MAX = 2147483647
 let FLOAT_MAX = 3.4028234663852886e38
 
-//每累積此字元數才寫入串流一次
+//每累積此字元數才寫入串流一次(一段), 亦為待寫內容之上限(加至多一行)
 let CHUNK = 1024 * 1024
 
 
@@ -193,7 +193,7 @@ function* genLines(title, data) {
 }
 
 
-//讓出事件圈一次, 使已交給串流之內容得以寫出
+//讓出事件圈一次
 let nextTurn = () => new Promise((resolve) => setImmediate(resolve))
 
 
@@ -272,8 +272,25 @@ async function writeVtkCore(title, data, fpAbs) {
     //create
     let pm = bdw.create(fpTmp)
 
-    //write, 每累積CHUNK個字元才寫入一次並讓出事件圈: 逐行寫入會為每一行各留一筆待寫之紀錄, 不讓出則整份輸出都留在記憶體
-    //  串流之待寫量未受限制(fsBuildWriteStreamText不提供等候寫出), 磁碟慢於組成文字時仍會累積
+    //bFail, 串流是否已失敗
+    let bFail = false
+    pm.catch(() => {
+        bFail = true
+    })
+
+    //put, 寫入一段文字, 前一段寫出後才寫入, 故待寫之內容至多一段; 回傳可否續寫, 串流已失敗者為false(其write不動作亦不拋錯)
+    //  於寫入之前(而非之後)等候, 使組成下一段與寫出前一段同時進行: 寫入後即等候者, 磁碟較慢時耗時為兩者相加
+    //  drain於不須等候時(前次write回true, 待寫量未達串流之上限)立即落定, 故另讓出事件圈: ①否則組成全部內容期間, 計時器與其他工作皆得不到執行 ②串流失敗時drain之落定早於pm之拒絕, 讓出之後才看得到bFail
+    let put = async (c) => {
+        await bdw.drain()
+        await nextTurn()
+        bdw.write(c)
+        return !bFail
+    }
+
+    //write, 每累積CHUNK個字元才寫入一次: 逐行寫入會為每一行各留一筆待寫之紀錄
+    //  先併成一段文字並放開各行才等候: 等候期間仍留著該段上萬個短字串者, 行程記憶體較高(60萬節點實測約多15 MB)
+    //  串流已失敗者不再組成其餘內容(不離開即空轉至全部組完), 錯誤由下方之await pm取得
     //  寫入階段若同步拋錯(如串流之write同步拋錯)亦不使例外直接跳出, 改走下方同一條清理路徑(結束串流、刪除暫存檔、再拋出)
     //  bErr記是否失敗, 不以err之值判斷: 拋出之值可為null、undefined, 以值判斷會把寫了一半之檔當成完成而取代目標檔
     let bErr = false
@@ -285,14 +302,16 @@ async function writeVtkCore(title, data, fpAbs) {
             ts.push(t)
             n += t.length + 1
             if (n >= CHUNK) {
-                bdw.write(join(ts, '\n'))
+                let c = join(ts, '\n')
                 ts = []
                 n = 0
-                await nextTurn()
+                if (!await put(c)) {
+                    break
+                }
             }
         }
         if (n > 0) {
-            bdw.write(join(ts, '\n'))
+            await put(join(ts, '\n'))
         }
     }
     catch (e) {
@@ -325,7 +344,7 @@ async function writeVtkCore(title, data, fpAbs) {
     let r = fsRenameFileSafe(fpTmp, fpAbs, { overwrite: true })
     if (r.error) {
         fsDeleteFileSafe(fpTmp)
-        throw r.error
+        throw r.error instanceof Error ? r.error : new Error(r.error) //引數無效者之error為說明字串(固定詞彙, 不含輸入值)
     }
 
 }
@@ -336,7 +355,7 @@ async function writeVtkCore(title, data, fpAbs) {
  *
  * 全部檢測先於開檔，無效即throw Error(reject)，不建立任何檔案，錯誤訊息只帶參數名、索引與種類，不回顯輸入值。檢測依下列次序，回報最先遇到者：
  * (1)mnes須為非空物件或非空陣列，訊息'invalid mnes: must be a non-empty object or array'
- * (2)fpOut須為非空且非純空白字串、不含NUL，解析後不得為既存資料夾，亦不得以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a non-blank string'、'invalid fpOut: must be a file path'；Windows上路徑之任一段名稱以點或半形空白結尾、或為不帶副檔名之保留名(如nul)時，訊息'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'；輸入單個物件時檔名不得過長(Windows為255個UTF-16碼元，其他平台為255個UTF-8位元組)，訊息'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'
+ * (2)fpOut須為非空且非純空白字串、不含NUL，解析後不得為既存資料夾，亦不得以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a non-blank string'、'invalid fpOut: must be a file path'；Windows上路徑之任一段名稱以點或半形空白結尾、或為不帶副檔名之保留名(如nul)時，訊息'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'；輸入單個物件時檔名不得過長(Windows為255個UTF-16碼元，其他平台為255個UTF-8位元組)，訊息'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'；不得含孤立之代理碼元(系統會改寫該字元，寫出之檔名即與給定者不同)，訊息'invalid fpOut: must not contain a lone surrogate'；Windows上不得為裝置路徑與具名管道，檔名不得含控制字元與<>:"|?*，訊息'invalid fpOut: must be a file path'，上層資料夾名稱含此類字元者訊息'invalid fpOut: must not contain a parent folder name with control characters or <>:"|?*'
  * (3)其後各mne依序檢測name、nodes、eles與輸出檔，全部mne通過後才開始寫檔
  * (4)name缺漏、為空字串或非字串時，改用mnes內1開頭之序號字串(如第2個為'2')；輸入單個物件(或陣列只有1個物件)時，name只寫入標題列，不得含控制字元(含換行)與孤立之代理碼元，訊息'invalid mnes[i].name: must be a single-line string without control characters'、'invalid mnes[i].name: must be a well-formed string without lone surrogates'；輸入多個物件時，name用於輸出檔名，須為單一檔名(不含路徑分隔字元、'.'與'..'、控制字元與<>:"|?*，結尾非點或空白，非Windows保留裝置名，同wsemi之chkPath之segment規則)，訊息'invalid mnes[i].name: must be a single file or folder name (...)'(含NUL字元者為'invalid mnes[i].name: must not contain a NUL character')
  * (5)nodes與eles須為非空陣列，訊息'invalid mnes[i].nodes: must be a non-empty array'、'invalid mnes[i].eles: must be a non-empty array'
@@ -353,11 +372,13 @@ async function writeVtkCore(title, data, fpAbs) {
  *
  * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名以輸出檔名起首〔過長者截短，含暫存檔名不接受之字元<>:"|?*與反斜線者不帶此前綴〕，副檔名為.tmp)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
  *
- * 寫入(I/O)失敗時reject帶code之Error(wsemi之fs系函數所回報，如code為'ENOENT'、'EPERM')，訊息不帶輸入值；唯fpOut為Windows之裝置路徑時，reject說明字串'invalid fp: must be a file path'(wsemi之fsBuildWriteStreamText所回報)；檢測失敗時reject Error；輸入資料之存取器(getter)拋錯時，以其所拋之值原樣reject
+ * 寫入(I/O)失敗時reject帶code之Error(wsemi之fs系函數所回報，如code為'ENOENT'、'EPERM')，訊息不帶輸入值；檢測失敗時reject Error；輸入資料之存取器(getter)拋錯時，以其所拋之值原樣reject
+ *
+ * 文字每滿約1 MB寫入一次，前一段寫出後才寫入下一段，故尚未寫出之文字至多一段，不因磁碟較慢而累積；每段之間讓出事件圈，寫出期間計時器與其他工作照常執行；寫入失敗後不再組成其餘內容
  *
  * @param {Object|Array} mnes 輸入數據物件或陣列，輸入物件須包含name(選填)、nodes、eles，nodes各元素為{x,y,z,mat,type}，eles各元素為{nodes}(8個節點編號，1開頭)，輸入陣列時則各元素為物件(name、nodes、eles)
  * @param {String} fpOut 輸入儲存檔案位置字串，相對路徑以呼叫當下之工作目錄解析
- * @return {Promise} 回傳Promise，resolve回傳undefined(全部檔案寫完且已取代目標檔)，reject回傳Error(例外：輸入資料之存取器所拋之值原樣回傳，裝置路徑為說明字串)
+ * @return {Promise} 回傳Promise，resolve回傳undefined(全部檔案寫完且已取代目標檔)，reject回傳Error(例外：輸入資料之存取器所拋之值原樣回傳)
  * @example
  *
  * let name = 'abc'
@@ -407,6 +428,12 @@ async function writeVtk(mnes, fpOut) {
     let n = size(mnes)
     if (n === 1 && isNameTooLong(fpAbs, path, process.platform)) {
         throw new Error(`invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)`)
+    }
+
+    //check fpOut, 寫檔函數只看路徑文字即拒收者: 不檢測則其訊息之參數名非fpOut, 且檔名不合者於寫完整份暫存檔後才失敗; 排於最後, 使原已被拒收者之訊息不變
+    msg = chkFpWrite(fpAbs, 'fpOut', process.platform)
+    if (msg !== '') {
+        throw new Error(msg)
     }
 
     //plans, 先檢測全部並決定各檔之標題、資料副本與路徑, 之後才開始寫檔; 至此皆為同步, 呼叫端於呼叫後之改動不影響寫出之內容

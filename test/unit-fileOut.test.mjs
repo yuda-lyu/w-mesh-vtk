@@ -2,7 +2,8 @@ import assert from 'assert/strict'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { getFpMulti, isNameTooLong, getFileKey } from '../src/_fileOut.mjs'
+import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
+import { getFpMulti, isNameTooLong, chkFpWrite, getFileKey } from '../src/_fileOut.mjs'
 
 
 //輸出檔之檔名推導與名稱判定(R-VTK-05、R-VTK-06): path與平台以替身給入, 故各平台之結果於任何主機皆可驗
@@ -46,6 +47,72 @@ describe('unit-fileOut', function() {
         it('a file in the root folder', function() {
             assert.equal(getFpMulti('/a.vtk', 'p', path.posix), '/a_p.vtk')
             assert.equal(getFpMulti('C:\\a.vtk', 'p', path.win32), 'C:\\a_p.vtk')
+        })
+
+    })
+
+    describe('chkFpWrite: what the functions that write the file refuse by the text of the path', function() {
+
+        let MSG_FILE = 'invalid fpOut: must be a file path'
+        let MSG_LONE = 'invalid fpOut: must not contain a lone surrogate'
+
+        it('Windows: device paths, pipes, a share itself, characters that are not allowed in the file name, a lone surrogate anywhere', function() {
+            for (let v of ['C:\\r\\a?.vtk', 'C:\\r\\a.vtk:x', 'C:\\r\\a<b', 'C:\\r\\a\u{1f}b', 'C:\\?', '\\\\.\\dev', '\\\\?\\GLOBALROOT\\x\\a.vtk', '\\\\.\\pipe\\p', '\\\\srv\\pipe\\p', '\\\\srv\\share\\', 'C:\\']) {
+                assert.equal(chkFpWrite(v, 'fpOut', 'win32'), MSG_FILE, JSON.stringify(v))
+            }
+            for (let v of ['C:\\r\\a\u{d800}.vtk', 'C:\\r\u{dc00}\\a.vtk', 'C:\\r\\\u{d83d}']) {
+                assert.equal(chkFpWrite(v, 'fpOut', 'win32'), MSG_LONE, JSON.stringify(v))
+            }
+            for (let v of ['C:\\r\\a.vtk', 'C:\\a', 'C:\\r\\nul.txt', 'C:\\r\\con.a.vtk', 'C:\\r\\.vtk', 'C:\\r\\$&.vtk', 'C:\\r\\a\u{1f600}.vtk', '\\\\srv\\share\\a.vtk', '\\\\?\\C:\\r\\a.vtk', '\\\\.\\C:\\r\\a.vtk', '\\\\?\\UNC\\srv\\share\\a.vtk']) {
+                assert.equal(chkFpWrite(v, 'fpOut', 'win32'), '', JSON.stringify(v))
+            }
+        })
+
+        it('other systems: only a lone surrogate; the characters that Windows does not allow are part of a name there', function() {
+            for (let pf of ['linux', 'darwin']) {
+                for (let v of ['/r/a\u{d800}.vtk', '/r\u{dc00}/a.vtk']) {
+                    assert.equal(chkFpWrite(v, 'fpOut', pf), MSG_LONE, JSON.stringify(v))
+                }
+                for (let v of ['/r/a.vtk', '/r/a:b?.vtk', '/r/a\u{1}.vtk', '/r/dir\\a.vtk', '/r/nul', '/r/a.', '/r?/a.vtk', '/r/a\u{1f600}']) {
+                    assert.equal(chkFpWrite(v, 'fpOut', pf), '', JSON.stringify(v))
+                }
+            }
+        })
+
+        it('the platform given decides, whatever the host: a folder name that Windows does not allow', function() {
+            let desc = Object.getOwnPropertyDescriptor(process, 'platform')
+            try {
+                for (let host of ['win32', 'linux']) {
+                    Object.defineProperty(process, 'platform', { value: host, configurable: true })
+                    assert.equal(chkFpWrite('C:\\r?\\a.vtk', 'fpOut', 'win32'), 'invalid fpOut: must not contain a parent folder name with control characters or <>:"|?*', host)
+                    assert.equal(chkFpWrite('/r?/a.vtk', 'fpOut', 'linux'), '', host)
+                }
+            }
+            finally {
+                Object.defineProperty(process, 'platform', desc)
+            }
+        })
+
+        it('the name of the parameter is the one given', function() {
+            assert.equal(chkFpWrite('C:\\r\\a?', 'x', 'win32'), 'invalid x: must be a file path')
+            assert.equal(chkFpWrite('/r/\u{d800}', 'x', 'linux'), 'invalid x: must not contain a lone surrogate')
+        })
+
+        //以改名函數本身核對(來源檔不存在, 不會改動任何檔案): 路徑之文字被拒收者其error為說明字串, 通過者為來源檔不存在之Error
+        it('agrees with the function that replaces the target, on this host', function() {
+            let names = ['a.vtk', 'a?.vtk', 'a:b', 'a*', 'a<', 'a>', 'a|b', 'a"', 'a\u{1}', 'nul.txt', 'con.vtk', 'a\u{d800}', '\u{dc00}b', 'a\u{1f600}', '.vtk', 'a b', '測.vtk', `p\u{d800}${path.sep}a.vtk`]
+            let fps = names.map((v) => path.resolve(fdRoot, v))
+            if (process.platform === 'win32') {
+                fps.push('\\\\.\\dev', '\\\\.\\pipe\\p', '\\\\127.0.0.1\\pipe\\p', '\\\\?\\GLOBALROOT\\x\\a.vtk', `\\\\?\\${path.join(fdRoot, 'a.vtk')}`, `\\\\.\\${path.join(fdRoot, 'a.vtk')}`)
+            }
+            let n = { refused: 0, accepted: 0 }
+            for (let fp of fps) {
+                let { error } = fsRenameFileSafe(path.join(fdRoot, 'missing'), fp, { overwrite: true })
+                let refused = typeof error === 'string'
+                assert.equal(chkFpWrite(fp, 'fpNew', process.platform), refused ? error : '', JSON.stringify(fp))
+                n[refused ? 'refused' : 'accepted']++
+            }
+            assert.ok(n.refused >= 3 && n.accepted >= 6, JSON.stringify(n))
         })
 
     })
