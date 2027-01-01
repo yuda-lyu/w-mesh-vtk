@@ -112,7 +112,7 @@ test()
 
 ## 已知限制
 
-- 記憶體:除使用端自有之 `nodes`、`eles` 外,寫出時另存一份數值副本(每個節點與每個元素各 32 位元組);輸出文字每滿約 1 MB 為一段,前一段寫出後才寫入下一段,故磁碟再慢,等待寫出之文字也只有一段.於 Windows 11、Node 26 之量測(寫入本機磁碟,3～14 次之中位數;因垃圾回收之時機,各次可相差約兩成):
+- 記憶體:除使用端自有之 `nodes`、`eles` 外,寫出時另存一份數值副本(每個節點與每個元素各 32 位元組);輸出文字每滿約 1 MB 為一段寫入,等待寫出之文字達串流之緩衝上限時先等其寫出,故磁碟再慢,等待寫出之文字至多為該上限加一段.該上限為 Node 之預設值(依版本與平台為 16 KB 或 64 KB);應用程式以 `stream.setDefaultHighWaterMark` 調高者隨之增加(以緩慢之磁碟量測,調為 4 MB 時最多 4 MB,8 MB 時最多 8 MB).於 Windows 11、Node 26 之量測(寫入本機磁碟,3～14 次之中位數;因垃圾回收之時機,各次可相差約兩成):
 
   | 節點數 | 元素數 | 輸出檔 | 寫出所增加之記憶體 | 行程記憶體最高值 |
   | --- | --- | --- | --- | --- |
@@ -123,14 +123,29 @@ test()
 
 - 精度:檔案宣告座標為 `float`(32 位元浮點).寫出之文字為輸入值(雙精度)之全部位數,讀取端以 32 位元儲存者,約第 8 位有效數字起會捨入.
 - 標題:`name` 寫入檔案第 2 行;該行連同換行至多 256,故超過 255 個 UTF-8 位元組者只寫入前段,輸出檔名不受影響.
-- 多個網格一次輸出時各檔各自取代:其中一檔寫不出時即停止並 reject,先前已寫完之檔保留.
+- 多個網格一次輸出時各檔各自取代:寫出期間其中一檔失敗(如磁碟已滿、檔案被占用)即停止並 reject,先前已寫完之檔保留.開始前即可知寫不出者(資料夾不存在、輸出檔為連結、Windows 上為唯讀)於寫第一檔之前 reject.
+- `fpOut` 之任一段不得為純空白(如 `out/ /a.vtk`、`./ `),各平台皆然,訊息 `invalid fpOut: must not contain a blank path segment`.
+- 輸出檔不得為連結(符號連結、junction):寫出採整檔取代,無法保留連結.資料夾為連結者照寫.
 - 輸出檔是否同名之判定,於 Windows 以實際建檔核對:會互相覆蓋者全數拒收,另有少數只差大小寫而 Windows 視為不同檔之名稱(如 `Ǆ` 與 `ǅ`,以及較新之 Unicode 文字)也會拒收.macOS 依其檔案系統之規則(不分大小寫與 Unicode 正規化形式)判定,尚未於實機核對.
 
 ## Breaking changes
+### Later than 1.0.96
+
+The content of the files is the same as before, byte for byte. What changes is when and how an `fpOut` that cannot be written is rejected:
+
+* An output file that cannot be written as things are is rejected before any file is created, after all other checks, with an `Error` that has a `code`. With several meshes, the files of the meshes before it are no longer written either; the last two messages then name the mesh, for example `invalid mnes[1].name: must not be read-only`. Before, these failed only after a file had been opened or a whole temporary file had been written. *What to do*: change the code that compares the old messages.
+
+  | The output file | Now | `code` | Before |
+  | --- | --- | --- | --- |
+  | its folder does not exist | `invalid fpOut: must be in an existing folder` | `ENOENT` | `operation failed (code ENOENT)`, same code |
+  | its folder is a file | `invalid fpOut: must be in an existing folder` | `ENOTDIR` | `operation failed (code ENOENT)`, code `ENOENT` |
+  | is a link (symbolic link, junction) | `invalid fpOut: must be a file or not exist` | `EINVAL` | `invalid fpNew: must be a file or not exist`, same code |
+  | is read-only (Windows) | `invalid fpOut: must not be read-only` | `EPERM` | `operation failed (code EPERM)`, same code |
+
 ### Later than 1.0.95
 
 * An `fpOut` with a lone surrogate in any part of its path is rejected with `invalid fpOut: must not contain a lone surrogate` before any file is created. Before, with a wsemi older than 1.9.132, the file was written under another name, with U+FFFD in place of that character. *What to do*: remove it, for example with `fpOut.toWellFormed()`.
-* On Windows, an `fpOut` whose file name holds a control character or one of `<>:"|?*`, or that is a device path or a named pipe, is rejected with `invalid fpOut: must be a file path` before any file is created. Such an `fpOut` could not be written before either, but the message depended on the version of wsemi (`invalid fp: must be a file path`, `invalid fpNew: must be a file path` or `operation failed (code ENOENT)`), and for a file name it came only after a whole temporary file had been written. *What to do*: change the code that compares those messages or reads `err.code`; use a file name without these characters.
+* On Windows, an `fpOut` whose file name holds a control character or one of `<>:"|?*` is rejected with `invalid fpOut: must not contain a name with control characters or <>:"|?*`, and one that is a device path, a named pipe or the root of a network share with `invalid fpOut: must be a file path`, before any file is created. (With a wsemi older than 1.9.134 the message is `invalid fpOut: must be a file path` for both.) Such an `fpOut` could not be written before either, but the message depended on the version of wsemi (`invalid fp: must be a file path`, `invalid fpNew: must be a file path` or `operation failed (code ENOENT)`), and for a file name it came only after a whole temporary file had been written. *What to do*: change the code that compares those messages or reads `err.code`; use a file name without these characters.
 * When a file cannot be written, the promise always rejects with an `Error`. Before, some failures rejected with a plain string, for example `invalid fpNew: must be a file path`. *What to do*: read `err.message` instead of comparing `err` with a string.
 
 ### Later than 1.0.94
@@ -155,7 +170,7 @@ test()
 
 * **Several meshes written to an `fpOut` without an extension are now named `<name>_<mesh name>`, without a dot at the end.** Since wsemi 1.9.127 the old name (`mesh_a.`) always failed on Windows; on other systems it was written with the dot. *What to do*: on Linux or macOS, look for the files under the name without the dot.
 * On Windows, an `fpOut` with a name in its path that ends with a dot or a space, or that is a reserved name without an extension such as `nul` (`nul.txt` is accepted), is refused before anything is written, with `invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space`. Before, it failed only after a whole temporary file had been written.
-* An `fpOut` of blanks only is refused with `invalid fpOut: must be a non-blank string`.
+* An `fpOut` of blanks only is refused with `invalid fpOut: must be a non-blank string`, and one in which any part of the path is blanks only, such as `out/ /a.vtk` or `./ `, with `invalid fpOut: must not contain a blank path segment`, on every system. *What to do*: remove the blank part; an empty part (`out//a.vtk`) and a name that only starts with a blank are accepted.
 
 ### Earlier
 Valid input made of numbers is written byte for byte as before (the full sample mesh of 630972 nodes and 516319 elements is checked against its reference `.vtk`); numeric strings are now written as the numbers they denote (for example `' 12 '` as `12`). Invalid input that used to be written silently, or to fail half way, is now rejected before any file is created.

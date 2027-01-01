@@ -1,7 +1,10 @@
+import fs from 'fs'
+import path from 'path'
 import chkPath from 'wsemi/src/chkPath.mjs'
+import fsChkFileTargetCore from 'wsemi/src/fsChkFileTargetCore.mjs'
 
 
-//本檔為內部使用, 不對外匯出: 輸出檔之檔名推導與名稱判定, path與platform由呼叫端給, 供測試以path.posix、path.win32與各平台驗證
+//本檔為內部使用, 不對外匯出: 輸出檔之檔名推導與判定, path與platform由呼叫端給, 供測試以path.posix、path.win32與各平台驗證
 
 
 //NAME_MAX, 單一檔名之長度上限: Windows以UTF-16碼元計, 其他平台以UTF-8位元組計
@@ -27,15 +30,24 @@ let isNameTooLong = (fpAbs, path, platform) => {
 }
 
 
-//chkFpWrite, 輸出檔(絕對路徑)是否為wsemi之寫檔函數只看路徑文字即拒收者, 回傳說明字串(參數名為name), 可用者為''
-//  各平台: 含孤立之代理碼元(系統以U+FFFD取代, 不同之路徑可落在同一檔)
-//  Windows另含: 裝置路徑與具名管道, 檔名含控制字元或<>:"|?*. 檔名前加'_'再判: chkPath之file連nul.txt等帶副檔名之保留名亦拒收, 而其寫得出
-//  其他平台不用chkPath之file: 其不分平台皆以Windows之規則判定檔名, 會拒收該處合法之名稱(如含冒號者)
+//chkTar, 輸出檔(絕對路徑)能否以「同夾之暫存檔改名取代」寫出, 判定同wsemi之原子寫入, 不建立亦不修改任何項目; 回傳{ msg, code }, msg為說明字串(參數名為name, 可寫出者為'')
+//  code為null者只看路徑文字即不可(孤立之代理碼元; Windows另含裝置路徑、具名管道與不允許之名稱), 有值者依目前之狀態而不可(連結、上層資料夾不存在或為檔案、Windows之唯讀檔), 為寫入時將得之錯誤碼
+//  須給atomic: 未給者不分平台皆以Windows之規則判定檔名, 會拒收其他平台合法之名稱(如含冒號者)與nul.txt等寫得出之名稱
+//  path依其sep決定平台: Windows為path.win32, 其他平台為path.posix
+let chkTar = (fpAbs, name, path) => {
+    let { msg, code } = fsChkFileTargetCore(fpAbs, name, { fs, path, atomic: true, createParent: false, returnDetail: true })
+    return { msg, code }
+}
+
+
+//chkFpWrite, 輸出檔(絕對路徑)是否為只看路徑文字即不可寫出者, 回傳說明字串(參數名為name), 可用者為''
+//  Windows以外只判孤立之代理碼元: 檔名以'\.'結尾者為chkTar所拒, 惟多筆時檔名另加「_name」而寫得出
 let chkFpWrite = (fpAbs, name, platform) => {
     if (platform !== 'win32') {
         return chkPath(fpAbs, name, { wellFormed: true })
     }
-    return chkPath(fpAbs.replace(/[^\\/]+$/, '_$&'), name, { file: true, platform })
+    let { msg, code } = chkTar(fpAbs, name, path.win32)
+    return code === null ? msg : ''
 }
 
 
@@ -55,4 +67,4 @@ let getFileKey = (fpAbs, platform) => {
 }
 
 
-export { NAME_MAX, getFpMulti, isNameTooLong, chkFpWrite, getFileKey }
+export { NAME_MAX, getFpMulti, isNameTooLong, chkTar, chkFpWrite, getFileKey }

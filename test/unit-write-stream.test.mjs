@@ -1,6 +1,7 @@
 import assert from 'assert/strict'
 import fs from 'fs'
 import path from 'path'
+import stream from 'stream'
 import { fileURLToPath } from 'url'
 import wmv from '../src/WMeshVtk.mjs'
 
@@ -131,16 +132,10 @@ describe('unit-write-stream', function() {
         catch (err) {}
     })
 
-    describe('the text that waits to be written is limited to one part', function() {
+    describe('the text that waits to be written is limited to the buffer limit of the stream and one part', function() {
 
-        it('a part is given to the stream only after the one before it has been written, however slow the disk is', async function() {
-            let fp = path.join(mkd(), 'a.vtk')
-            let peak = 0
-            let given = []
-            let written = 0
-            let early = []
-
-            //每次寫入磁碟皆扣住50輪事件圈才放行: 不等候者於此期間已把其餘各段全部交給串流
+        //每次寫入磁碟皆扣住50輪事件圈才放行: 不等候者於此期間已把其餘各段全部交給串流; on於每次寫完後以位元組數呼叫
+        let slowFs = (on) => {
             let write = (fd, buf, off, len, pos, cb) => {
                 let k = 0
                 let wait = () => {
@@ -150,13 +145,25 @@ describe('unit-write-stream', function() {
                         return
                     }
                     fs.write(fd, buf, off, len, pos, (...args) => {
-                        written += len
+                        on(len)
                         cb(...args)
                     })
                 }
                 setImmediate(wait)
             }
-            await withStream({ fs: { open: fs.open, close: fs.close, write } }, (s) => {
+            return { open: fs.open, close: fs.close, write }
+        }
+
+        it('by default a part is given to the stream only after the one before it has been written, however slow the disk is', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            let peak = 0
+            let given = []
+            let written = 0
+            let early = []
+            let slow = slowFs((len) => {
+                written += len
+            })
+            await withStream({ fs: slow }, (s) => {
                 let real = s.write.bind(s)
                 s.write = (...args) => {
                     let before = given.reduce((t, v) => t + v, 0)
@@ -174,6 +181,34 @@ describe('unit-write-stream', function() {
             assert.equal(given.length, 3)
             assert.deepEqual(early, [])
             assert.ok(peak >= MB && peak <= MB + 100, `at most ${peak} bytes wait`) //1 MB加至多一行
+        })
+
+        it('when the application raises the default buffer limit of streams, more text waits: up to that limit and one part, never the whole file', async function() {
+            let fp = path.join(mkd(), 'a.vtk')
+            let hwm = MB + 200 //大於一段而小於兩段: 第1段之後仍未達上限, 第2段即超過
+            let real = stream.getDefaultHighWaterMark(false)
+            let used = null
+            let waits = []
+            stream.setDefaultHighWaterMark(false, hwm)
+            try {
+                await withStream({ fs: slowFs(() => {}) }, (s) => {
+                    used = s.writableHighWaterMark
+                    let realWrite = s.write.bind(s)
+                    s.write = (...args) => {
+                        let r = realWrite(...args)
+                        waits.push(s.writableLength)
+                        return r
+                    }
+                }, () => wmv.writeVtk(mk('m'), fp))
+            }
+            finally {
+                stream.setDefaultHighWaterMark(false, real)
+            }
+            assert.ok(fs.readFileSync(fp, 'utf8') === expectText('m'), 'written text differs')
+            assert.equal(used, hwm) //前提: 串流採用該預設值
+            assert.equal(waits.length, 3)
+            assert.ok(waits[1] >= 2 * MB && waits[1] <= hwm + MB + 100, `${waits[1]} bytes wait`) //兩段同時等待, 多於一段
+            assert.ok(waits[2] < MB, `${waits[2]} bytes wait`) //第3段於前兩段寫出後才交給串流
         })
 
     })
@@ -282,18 +317,28 @@ describe('unit-write-stream', function() {
             })
         }
 
-        it('a folder that does not exist (ENOENT from the real file system): the rest of the text is not composed', async function() {
+        //入口檢測之後、開檔之前資料夾消失, 故開檔失敗: 發生於寫入迴圈讓出事件圈之期間, 該Promise若無人接手, node預設以未處理之拒絕結束行程
+        it('the folder is removed after it was checked (ENOENT from the real file system): the rest of the text is not composed', async function() {
             let fd = mkd()
+            let fdGone = path.join(fd, 'gone')
+            fs.mkdirSync(fdGone)
             let nLine = 0
+            let nOpen = 0
             let nUnhandled = await collectUnhandled(async() => {
                 nLine = await countCellLines(async() => {
-                    await assert.rejects(wmv.writeVtk(mk('m'), path.join(fd, 'missing', 'a.vtk')), (err) => {
+                    await assert.rejects(withStream(() => {
+                        nOpen++
+                        fs.rmdirSync(fdGone)
+                        return {}
+                    }, () => {}, () => wmv.writeVtk(mk('m'), path.join(fdGone, 'a.vtk'))), (err) => {
                         assert.ok(err instanceof Error)
                         assert.equal(err.code, 'ENOENT')
+                        assert.ok(!err.message.includes('gone'), 'the message has no path')
                         return true
                     })
                 })
             })
+            assert.equal(nOpen, 1) //前提: 已通過入口檢測而開檔
             assert.equal(nUnhandled, 0)
             assert.equal(nLine, 0)
             assert.deepEqual(fs.readdirSync(fd), [])
@@ -323,27 +368,54 @@ describe('unit-write-stream', function() {
 
         let small = () => ({ name: 'm', nodes: [{ x: 1, y: 2, z: 3 }], eles: [{ nodes: [1, 1, 1, 1, 1, 1, 1, 1] }] })
 
-        //wsemi之改名函數依路徑之寫法判定名稱, 本套件依process.platform: 模擬為其他平台時, 入口放行而由改名函數拒收(以說明字串回報)
-        it('a refused name, which wsemi reports as a text: an Error with that text, no file left', async function() {
-            if (process.platform !== 'win32') {
-                this.skip() //只有Windows之路徑寫法有此類名稱
-            }
+        //wsemi之改名函數以說明字串回報者(引數或相依無效): 寫不出之名稱皆已於入口拒收, 故以拿掉其所需之方法重現
+        it('a refusal that wsemi reports as a text: an Error with that text, no file left', async function() {
             let fd = mkd()
-            let desc = Object.getOwnPropertyDescriptor(process, 'platform')
+            let real = fs.renameSync
             let got = 'resolved'
-            Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+            fs.renameSync = undefined
             try {
-                await wmv.writeVtk(small(), path.join(fd, 'a?.vtk')).catch((err) => {
+                await wmv.writeVtk(small(), path.join(fd, 'a.vtk')).catch((err) => {
                     got = { err }
                 })
             }
             finally {
-                Object.defineProperty(process, 'platform', desc)
+                fs.renameSync = real
             }
             assert.ok(got !== 'resolved', 'must not resolve')
             assert.ok(got.err instanceof Error, `an Error, not a ${typeof got.err}`)
-            assert.equal(got.err.message, 'invalid fpNew: must be a file path')
+            assert.match(got.err.message, /^invalid opt\.fs: must be an object providing .*renameSync/)
             assert.deepEqual(fs.readdirSync(fd), [])
+        })
+
+        //檢測之後、取代之前, 目標才成為連結: 由改名函數拒收
+        it('a target that becomes a link after it was checked: rejects with its code, leaves the link, no temporary file', async function() {
+            let fd = mkd()
+            let fp = path.join(fd, 'a.vtk')
+            fs.mkdirSync(path.join(fd, 'sub'))
+            try {
+                fs.symlinkSync(path.join(fd, 'sub'), path.join(fd, 'probe'), 'junction')
+            }
+            catch (err) {
+                this.skip() //無法建立連結之環境
+            }
+            fs.rmSync(path.join(fd, 'probe'))
+            try {
+                await assert.rejects(withStream(() => {
+                    fs.symlinkSync(path.join(fd, 'sub'), fp, 'junction')
+                    return {}
+                }, () => {}, () => wmv.writeVtk(small(), fp)), (err) => {
+                    assert.ok(err instanceof Error)
+                    assert.equal(err.code, 'EINVAL')
+                    return true
+                })
+                assert.ok(fs.lstatSync(fp).isSymbolicLink())
+                assert.deepEqual(fs.readdirSync(fd).sort(), ['a.vtk', 'sub'])
+                assert.deepEqual(fs.readdirSync(path.join(fd, 'sub')), [])
+            }
+            finally {
+                fs.rmSync(fp, { force: true }) //先拆除連結再由after遞迴刪除夾具
+            }
         })
 
         it('a failed rename keeps its code and message', async function() {

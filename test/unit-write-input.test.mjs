@@ -75,11 +75,13 @@ async function countOpen(fun) {
 }
 
 
-async function rejectsBeforeOpen(mnes, fp, msg) {
+//code, 預期之錯誤碼, 未給者為不帶code
+async function rejectsBeforeOpen(mnes, fp, msg, code) {
     let n = await countOpen(async() => {
         await assert.rejects(wmv.writeVtk(mnes, fp), (err) => {
             assert.ok(err instanceof Error)
             assert.equal(err.message, msg)
+            assert.equal(err.code, code)
             return true
         })
     })
@@ -409,9 +411,10 @@ describe('unit-write-input', function() {
 
     })
 
+    let MSG_FP = 'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'
+
     describe('the output file is checked before any file is opened', function() {
 
-        let MSG_FP = 'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'
         let MSG_NM = (i) => `invalid mnes[${i}].name: must give a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)`
 
         it('one mesh: a file name that is too long', async function() {
@@ -481,19 +484,44 @@ describe('unit-write-input', function() {
             assert.deepEqual(fs.readdirSync(fd).sort(), ['a\u{1f600}.vtk', 'b.vtk'])
         })
 
+        it('a path segment of blanks only is rejected wherever it is, on every platform; an empty segment and a name that only starts with a blank are accepted', async function() {
+            let fd = mkd()
+            for (let sp of [' ', '   ', '\t', '\u{3000}', '\u{a0}']) {
+                for (let sep of ['/', '\\']) {
+                    for (let v of [`.${sep}${sp}`, `${sp}${sep}a.vtk`, `${fd}${sep}${sp}${sep}a.vtk`, `${fd}${sep}${sp}`]) {
+                        for (let pf of ['win32', 'linux', 'darwin']) {
+                            await onPlatform(pf, async() => {
+                                await rejectsBeforeOpen(mk('m'), v, 'invalid fpOut: must not contain a blank path segment')
+                                await rejectsBeforeOpen([mk('p'), mk('q')], v, 'invalid fpOut: must not contain a blank path segment')
+                            })
+                        }
+                    }
+                }
+            }
+            assert.deepEqual(fs.readdirSync(fd), [])
+            await wmv.writeVtk(mk('m'), `${fd}//a.vtk`)
+            await wmv.writeVtk(mk('m'), `${fd}/ b.vtk`)
+            assert.deepEqual(fs.readdirSync(fd).sort(), [' b.vtk', 'a.vtk'])
+        })
+
         it('on Windows, a file name with a character that is not allowed there, a device path and a pipe are rejected under the name fpOut, with nothing written', async function() {
             if (process.platform !== 'win32') {
                 this.skip() //其他平台之合法名稱
             }
             let fd = mkd()
-            let vs = [
-                ...['a?.vtk', 'a.vtk:x', 'a<b.vtk', 'a>b.vtk', 'a|b.vtk', 'a"b.vtk', 'a*', 'a\u{1}.vtk', '\u{1f}'].map((v) => `${fd}\\${v}`),
-                '\\\\.\\w-mesh-vtk-test', '\\\\?\\GLOBALROOT\\w-mesh-vtk-test\\a.vtk', '\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\a.vtk',
-                '\\\\.\\pipe\\w-mesh-vtk-test', '\\\\127.0.0.1\\pipe\\w-mesh-vtk-test',
-            ]
-            for (let v of vs) {
-                await rejectsBeforeOpen(mk('m'), v, 'invalid fpOut: must be a file path')
-                await rejectsBeforeOpen([mk('p'), mk('q')], v, 'invalid fpOut: must be a file path')
+            let msgs = {
+                'invalid fpOut: must not contain a name with control characters or <>:"|?*': ['a?.vtk', 'a.vtk:x', 'a<b.vtk', 'a>b.vtk', 'a|b.vtk', 'a"b.vtk', 'a*', 'a\u{1}.vtk', '\u{1f}'].map((v) => `${fd}\\${v}`),
+                'invalid fpOut: must be a file path': [
+                    '\\\\.\\w-mesh-vtk-test', '\\\\?\\GLOBALROOT\\w-mesh-vtk-test\\a.vtk', '\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\a.vtk',
+                    '\\\\.\\pipe\\w-mesh-vtk-test', '\\\\?\\pipe\\w-mesh-vtk-test', '\\\\127.0.0.1\\pipe\\w-mesh-vtk-test', '\\\\127.0.0.1\\w-mesh-vtk-test',
+                ],
+            }
+            for (let [msg, vs] of Object.entries(msgs)) {
+                for (let v of vs) {
+                    await rejectsBeforeOpen(mk('m'), v, msg)
+                    await rejectsBeforeOpen([mk('p'), mk('q')], v, msg)
+                    await rejectsBeforeOpen({ ...mk('m'), nodes: null }, v, msg) //先於各mne
+                }
             }
             for (let v of ['p?\\a.vtk', 'p\u{1}\\a.vtk']) {
                 await rejectsBeforeOpen(mk('m'), `${fd}\\${v}`, 'invalid fpOut: must not contain a parent folder name with control characters or <>:"|?*')
@@ -550,68 +578,116 @@ describe('unit-write-input', function() {
             await rejectsBeforeOpen(mk('m'), `${fd}${path.sep}\u{d800}${'a'.repeat(255)}`, MSG_FP)
             if (process.platform === 'win32') {
                 await rejectsBeforeOpen(mk('m'), `${fd}\\a\u{d800}.`, 'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space')
-                await rejectsBeforeOpen(mk('m'), `${fd}\\${'a'.repeat(255)}?`, MSG_FP)
+                await rejectsBeforeOpen(mk('m'), `${fd}\\${'a'.repeat(255)}?`, 'invalid fpOut: must not contain a name with control characters or <>:"|?*')
             }
             await rejectsBeforeOpen(bad, `${fd}${path.sep}a\u{d800}.vtk`, 'invalid fpOut: must not contain a lone surrogate') //先於各mne
         })
 
     })
 
-    describe('a failed write rejects with an Error that has a code', function() {
+    //依目前之狀態寫不出者(R-VTK-06): 不先檢測者於寫完整份暫存檔後才失敗, 多筆時前面各檔亦已寫出
+    describe('an output file that cannot be written as things are is rejected before any file is opened, with the code that the write would give', function() {
 
-        it('a missing folder', async function() {
-            let fd = mkd()
-            await assert.rejects(wmv.writeVtk(mk('m'), path.join(fd, 'missing', 'a.vtk')), (err) => {
-                assert.ok(err instanceof Error)
-                assert.equal(err.code, 'ENOENT')
-                assert.ok(!err.message.includes('missing'), 'the message has no path')
-                return true
-            })
-        })
+        let MSG_FD = 'invalid fpOut: must be in an existing folder'
 
-        //分段寫入時, 開檔失敗發生於寫入迴圈讓出事件圈之期間: 該Promise若無人接手, node預設以未處理之拒絕結束行程
-        it('a missing folder, with a file of several parts: one rejection, no unhandled one', async function() {
-            let fd = mkd()
-            let nodes = Array.from({ length: 60000 }, (_, i) => ({ x: i + 0.123456789, y: 2 * i + 0.123456789, z: 0.5, mat: i, type: 1 }))
-            let us = []
-            let onUnhandled = (err) => {
-                us.push(err)
-            }
-            process.on('unhandledRejection', onUnhandled)
-            try {
-                await assert.rejects(wmv.writeVtk({ name: 'm', nodes, eles: mk('m').eles }, path.join(fd, 'missing', 'a.vtk')), (err) => {
-                    assert.equal(err.code, 'ENOENT')
-                    return true
-                })
-                await new Promise((resolve) => setImmediate(resolve))
-            }
-            finally {
-                process.off('unhandledRejection', onUnhandled)
-            }
-            assert.equal(us.length, 0)
-            assert.deepEqual(fs.readdirSync(fd), [])
-        })
-
-        it('a target that is a link', async function() {
-            let fd = mkd()
-            let fp = path.join(fd, 'link.vtk')
+        //於fd內建立懸空之目錄連結, 無法建立連結之環境回false
+        let linkTo = (fd, name) => {
             fs.mkdirSync(path.join(fd, 'sub'))
             try {
-                fs.symlinkSync(path.join(fd, 'sub'), fp, 'junction')
+                fs.symlinkSync(path.join(fd, 'sub'), path.join(fd, name), 'junction')
             }
             catch (err) {
+                return false
+            }
+            fs.rmdirSync(path.join(fd, 'sub'))
+            return true
+        }
+
+        it('the folder of fpOut does not exist, or is a file: the same message for one mesh and for several', async function() {
+            let fd = mkd()
+            fs.writeFileSync(path.join(fd, 'f'), 'F')
+            for (let mnes of [mk('m'), [mk('m')], [mk('p'), mk('q')]]) {
+                await rejectsBeforeOpen(mnes, path.join(fd, 'missing', 'a.vtk'), MSG_FD, 'ENOENT')
+                await rejectsBeforeOpen(mnes, path.join(fd, 'missing', 'deep', 'a.vtk'), MSG_FD, 'ENOENT')
+                await rejectsBeforeOpen(mnes, path.join(fd, 'f', 'a.vtk'), MSG_FD, 'ENOTDIR')
+            }
+            assert.deepEqual(fs.readdirSync(fd), ['f']) //不建立資料夾
+        })
+
+        it('the folder of fpOut is a link: to a folder it is written there, to nothing it is rejected', async function() {
+            let fd = mkd()
+            if (!linkTo(fd, 'ln')) {
                 this.skip() //無法建立連結之環境
             }
             try {
-                await assert.rejects(wmv.writeVtk(mk('m'), fp), (err) => {
-                    assert.ok(err instanceof Error)
-                    assert.equal(typeof err.code, 'string')
-                    return true
-                })
+                await rejectsBeforeOpen(mk('m'), path.join(fd, 'ln', 'a.vtk'), MSG_FD, 'ENOENT')
+                fs.mkdirSync(path.join(fd, 'sub'))
+                await wmv.writeVtk([mk('p'), mk('q')], path.join(fd, 'ln', 'a.vtk'))
+                assert.deepEqual(fs.readdirSync(path.join(fd, 'sub')).sort(), ['a_p.vtk', 'a_q.vtk'])
+
+                //資料夾正確而檔案不可者, 為該筆之名稱之誤
+                fs.mkdirSync(path.join(fd, 'sub2'))
+                fs.symlinkSync(path.join(fd, 'sub2'), path.join(fd, 'sub', 'a_r.vtk'), 'junction')
+                fs.rmdirSync(path.join(fd, 'sub2'))
+                await rejectsBeforeOpen([mk('p'), mk('r')], path.join(fd, 'ln', 'a.vtk'), 'invalid mnes[1].name: must be a file or not exist', 'EINVAL')
             }
             finally {
-                fs.rmSync(fp) //先拆除連結再由after遞迴刪除夾具
+                fs.rmSync(path.join(fd, 'sub', 'a_r.vtk'), { force: true }) //先拆除連結再由after遞迴刪除夾具
+                fs.rmSync(path.join(fd, 'ln'))
             }
+        })
+
+        it('a target that is a link: under fpOut for one mesh, under the name of the mesh for several, whose first file is not written', async function() {
+            let fd = mkd()
+            if (!linkTo(fd, 'a_q.vtk')) {
+                this.skip() //無法建立連結之環境
+            }
+            try {
+                await rejectsBeforeOpen(mk('m'), path.join(fd, 'a_q.vtk'), 'invalid fpOut: must be a file or not exist', 'EINVAL')
+                await rejectsBeforeOpen([mk('p'), mk('q')], path.join(fd, 'a.vtk'), 'invalid mnes[1].name: must be a file or not exist', 'EINVAL')
+                assert.deepEqual(fs.readdirSync(fd), ['a_q.vtk'])
+
+                //多筆時不寫入fpOut本身, 故其為連結者照寫
+                await wmv.writeVtk([mk('p'), mk('q')], path.join(fd, 'a_q.vtk'))
+                assert.deepEqual(fs.readdirSync(fd).sort(), ['a_q.vtk', 'a_q_p.vtk', 'a_q_q.vtk'])
+                assert.ok(fs.lstatSync(path.join(fd, 'a_q.vtk')).isSymbolicLink())
+            }
+            finally {
+                fs.rmSync(path.join(fd, 'a_q.vtk')) //先拆除連結再由after遞迴刪除夾具
+            }
+        })
+
+        it('a read-only target: rejected on Windows, where it cannot be replaced', async function() {
+            let fd = mkd()
+            let fp = path.join(fd, 'a_q.vtk')
+            fs.writeFileSync(fp, 'OLD CONTENT\n')
+            fs.chmodSync(fp, 0o444)
+            try {
+                if (process.platform === 'win32') {
+                    await rejectsBeforeOpen(mk('m'), fp, 'invalid fpOut: must not be read-only', 'EPERM')
+                    await rejectsBeforeOpen([mk('p'), mk('q')], path.join(fd, 'a.vtk'), 'invalid mnes[1].name: must not be read-only', 'EPERM')
+                    assert.deepEqual(fs.readdirSync(fd), ['a_q.vtk'])
+                    assert.equal(fs.readFileSync(fp, 'utf8'), 'OLD CONTENT\n')
+                }
+                else {
+                    await wmv.writeVtk(mk('m'), fp) //以改名取代只需資料夾之寫入權限
+                    assert.equal(fs.readFileSync(fp, 'utf8'), expectText('m'))
+                }
+            }
+            finally {
+                fs.chmodSync(fp, 0o666)
+            }
+        })
+
+        it('reported last: a fault of fpOut itself or of any mesh comes first', async function() {
+            let fd = mkd()
+            let fp = path.join(fd, 'missing', 'a.vtk')
+            let bad = mk('m')
+            bad.nodes[0].x = 'bad'
+            await rejectsBeforeOpen(bad, fp, 'invalid mnes[0].nodes[0].x: must be a valid number')
+            await rejectsBeforeOpen([mk('p'), bad], fp, 'invalid mnes[1].nodes[0].x: must be a valid number')
+            await rejectsBeforeOpen([mk('p'), mk('p')], fp, 'invalid mnes[1].name: must be unique among the output files')
+            await rejectsBeforeOpen(mk('m'), path.join(fd, 'missing', 'a'.repeat(256)), MSG_FP)
         })
 
     })

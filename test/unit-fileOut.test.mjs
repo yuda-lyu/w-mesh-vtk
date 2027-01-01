@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
-import { getFpMulti, isNameTooLong, chkFpWrite, getFileKey } from '../src/_fileOut.mjs'
+import { getFpMulti, isNameTooLong, chkTar, chkFpWrite, getFileKey } from '../src/_fileOut.mjs'
 
 
 //輸出檔之檔名推導與名稱判定(R-VTK-05、R-VTK-06): path與平台以替身給入, 故各平台之結果於任何主機皆可驗
@@ -113,6 +113,38 @@ describe('unit-fileOut', function() {
                 n[refused ? 'refused' : 'accepted']++
             }
             assert.ok(n.refused >= 3 && n.accepted >= 6, JSON.stringify(n))
+        })
+
+    })
+
+    describe('chkTar: whether the file can be written by replacing it, with the error code when the reason is the present state', function() {
+
+        it('by the text of the path alone: no code', function() {
+            let file = 'invalid fpOut: must be a file path'
+            let lone = 'invalid fpOut: must not contain a lone surrogate'
+            let name = 'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'
+            for (let [p, v, msg] of [
+                [path.win32, '\\\\.\\dev', file], [path.win32, '\\\\.\\pipe\\p', file], [path.win32, '\\\\srv\\share\\', file], [path.win32, 'C:\\', file],
+                [path.win32, 'C:\\r\\a\u{d800}.vtk', lone], [path.win32, 'C:\\r\\nul', name], [path.win32, 'C:\\r\\a.', name],
+                [path.posix, '/', file], [path.posix, '/r/a\u{d800}', lone], [path.posix, '/r/a\\.', file], [path.posix, '/r/a\\..', file],
+            ]) {
+                assert.deepEqual(chkTar(v, 'fpOut', p), { msg, code: null }, JSON.stringify(v))
+            }
+        })
+
+        it('by the present state: the folder, a link, a folder in its place; nothing is created', function() {
+            let fd = path.join(fdRoot, 'chkTar')
+            fs.mkdirSync(path.join(fd, 'sub'), { recursive: true })
+            fs.writeFileSync(path.join(fd, 'f.vtk'), 'F')
+            let folder = 'invalid x: must be in an existing folder'
+            let kind = 'invalid x: must be a file or not exist'
+            assert.deepEqual(chkTar(path.join(fd, 'missing', 'a.vtk'), 'x', path), { msg: folder, code: 'ENOENT' })
+            assert.deepEqual(chkTar(path.join(fd, 'f.vtk', 'a.vtk'), 'x', path), { msg: folder, code: 'ENOTDIR' })
+            assert.deepEqual(chkTar(path.join(fd, 'sub'), 'x', path), { msg: kind, code: 'EISDIR' })
+            for (let v of ['f.vtk', 'new.vtk', 'nul.txt', 'con.vtk']) { //既存之檔, 新檔, 帶副檔名之保留名
+                assert.deepEqual(chkTar(path.join(fd, v), 'x', path), { msg: '', code: null }, v)
+            }
+            assert.deepEqual(fs.readdirSync(fd).sort(), ['f.vtk', 'sub'])
         })
 
     })

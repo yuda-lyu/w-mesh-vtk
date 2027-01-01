@@ -15,8 +15,8 @@
 | R-VTK-03 | node 之 mat、type 缺漏(undefined)寫 0,有給須為 32 位元有號整數 | 已套 |
 | R-VTK-04 | ele.nodes 須為 8 個 1 至節點數之整數編號 | 已套 |
 | R-VTK-05 | name:缺漏、空字串或非字串改用 1 開頭序號字串;單筆只寫標題列,須單行且無孤立代理碼元;多筆用於檔名,須為單一檔名、不過長、各檔不同名、不為既存資料夾;標題列內容至多 255 個 UTF-8 位元組,超過者截短 | 已套 |
-| R-VTK-06 | fpOut 須為非空白字串(無 NUL),不以分隔字元結尾;呼叫當下轉為絕對路徑,其後之判定與寫入皆用該路徑:非既存資料夾、檔名不過長、不為寫檔函數只看路徑文字即拒收者(孤立代理碼元、裝置路徑、Windows 不接受之檔名字元) | 已套 |
-| R-VTK-07 | 每檔整檔取代:先寫同資料夾暫存檔,關閉後才 rename 取代目標;失敗刪暫存檔、目標維持原狀;是否失敗以旗標記,不以錯誤值判定;文字每滿約 1 MB 為一段,前一段寫出後才寫入下一段(待寫之量至多一段),每段之間讓出事件圈;串流失敗即不再組成其餘內容 | 已套 |
+| R-VTK-06 | fpOut 須為非空白字串(無 NUL),不以分隔字元結尾;呼叫當下轉為絕對路徑,其後之判定與寫入皆用該路徑:無空白段、非既存資料夾、檔名不過長、不為寫檔函數只看路徑文字即拒收者(孤立代理碼元、裝置路徑、Windows 不接受之檔名字元);各輸出檔依目前之狀態寫得出(非連結、上層資料夾存在、Windows 上非唯讀),不合者之 `Error` 帶 `code` | 已套 |
+| R-VTK-07 | 每檔整檔取代:先寫同資料夾暫存檔,關閉後才 rename 取代目標;失敗刪暫存檔、目標維持原狀;是否失敗以旗標記,不以錯誤值判定;文字每滿約 1 MB 為一段,待寫之量達串流之緩衝上限時先等其寫出才寫入下一段(待寫之量至多為該上限加一段),每段之間讓出事件圈;串流失敗即不再組成其餘內容 | 已套 |
 | R-VTK-08 | 拋出之值一律為 `Error`(輸入資料之存取器所拋者除外);錯誤訊息只帶參數名、索引與種類,不回顯輸入值(K9);檢測訊息依 V19 | 已套 |
 | R-VTK-09 | readVtk 尚未實作:一律 reject Error('readVtk is not implemented'),不 resolve(null)、不輸出至 console | 已套 |
 | R-VTK-10 | 合法輸入之寫出位元組逐位不變(以真實樣本 mne.json→mesh.vtk 為 oracle) | 已套 |
@@ -24,17 +24,17 @@
 
 ## R-VTK-01 寫出前全檢
 
-- **規則**:`writeVtk` 之全部輸入檢測於任何 I/O 之前完成(`writeVtk` 之檢測迴圈先於 `pmSeries` 寫檔);無效即 throw Error(reject),不建立任何檔案(含暫存檔、整批之前幾個檔).次序:mnes → fpOut → 各 mne 依序(name → nodes、eles → 輸出檔),回報最先遇到者.
-- **盤點指令**:`Grep "throw new Error" src/WMeshVtk.mjs`(`-n`),命中 21 列:下表 20 列(註明訊息為 `msg` 之四列用 `chkPath` 回傳之文字)與 `readVtk` 一列.取代失敗時之 `new Error(r.error)` 不是檢測,見 R-VTK-08.
+- **規則**:`writeVtk` 之全部輸入檢測於任何 I/O 之前完成(`writeVtk` 之檢測迴圈先於 `pmSeries` 寫檔);無效即 throw Error(reject),不建立任何檔案(含暫存檔、整批之前幾個檔).次序:mnes → fpOut(只看文字與是否為既存資料夾)→ 各 mne 依序(name → nodes、eles → 輸出檔)→ 各輸出檔目前能否寫出(`chkTar`),回報最先遇到者.
+- **盤點指令**:`Grep "throw new Error" src/WMeshVtk.mjs`(`-n`),命中 21 列:下表前 20 列(註明訊息為 `msg` 之四列用 `chkPath`、`chkFpWrite` 回傳之文字)與 `readVtk` 一列.`Grep "new Error\(r\." src/WMeshVtk.mjs` 命中 2 列:`new Error(r.msg)` 為下表最末列之檢測(先補 `code` 才拋);取代失敗時之 `new Error(r.error)` 不是檢測,見 R-VTK-08.
 
 | 站點(函數) | 檢測 | 訊息 | 測試 |
 |---|---|---|---|
 | writeVtk | mnes 為非空物件或陣列(`iseobj`、`isarr1`) | `invalid mnes: must be a non-empty object or array` | write:mnes, nodes and eles must be non-empty |
-| writeVtk | fpOut 為非空、非純空白字串、無 NUL(`chkPath` 之 `nonBlank`;訊息為 `msg`) | `invalid fpOut: must be a non-empty string`、`… must not contain a NUL character`、`… must be a non-blank string` | write:fpOut 之 not a non-empty string、a blank string |
+| writeVtk | fpOut 為非空、非純空白字串、無 NUL、任一段不為純空白(`chkPath` 之 `nonBlank`;訊息為 `msg`) | `invalid fpOut: must be a non-empty string`、`… must not contain a NUL character`、`… must be a non-blank string`、`… must not contain a blank path segment` | write:fpOut 之 not a non-empty string、a blank string;unit-write-input:a path segment of blanks only |
 | writeVtk | fpOut 非尾分隔字元、解析後非既存資料夾 | `invalid fpOut: must be a file path` | write:fpOut 之 an existing folder;unit-write-input:an existing folder reached through a missing folder |
-| writeVtk | Windows 上任一段名稱可用(`chkPath` 之 `winName`,以解析後之路徑判;訊息為 `msg`) | `… must not contain a name that is reserved on Windows or ends with a dot or space`、`… must not contain a parent folder name with control characters or <>:"\|?*` | write:on Windows, a name in the path that ends with a dot;unit-write-input:on Windows, a file name with a character that is not allowed there |
+| writeVtk | Windows 上任一段名稱可用(`chkPath` 之 `winName`,以解析後之路徑判;訊息為 `msg`) | `… must not contain a name that is reserved on Windows or ends with a dot or space`、`… must not contain a name with control characters or <>:"\|?*`(檔名;wsemi 1.9.134 起)、`… must not contain a parent folder name with control characters or <>:"\|?*`(上層資料夾) | write:on Windows, a name in the path that ends with a dot;unit-write-input:on Windows, a file name with a character that is not allowed there |
 | writeVtk | 單筆時 fpOut 之檔名不過長 | `invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)` | unit-write-input:one mesh: a file name that is too long |
-| writeVtk | 寫檔函數收得下 fpOut 之文字(`chkFpWrite`;訊息為 `msg`) | `invalid fpOut: must not contain a lone surrogate`、`invalid fpOut: must be a file path` | unit-write-input:a lone surrogate in fpOut、on Windows, a file name with a character that is not allowed there;unit-fileOut:chkFpWrite |
+| writeVtk | 寫檔函數收得下 fpOut 之文字(`chkFpWrite`;訊息為 `msg`) | `invalid fpOut: must not contain a lone surrogate`、`invalid fpOut: must be a file path`(Windows 之裝置路徑、具名管道、分享根) | unit-write-input:a lone surrogate in fpOut、on Windows, a file name with a character that is not allowed there, a device path and a pipe;unit-fileOut:chkFpWrite |
 | chkName | 多筆:單一檔名(`chkPath` 之 `segment`;訊息為 `msg`) | `invalid mnes[i].name: must be a single file or folder name (…)` | write:name: fallback and containment |
 | chkName | 單筆:單行 | `invalid mnes[i].name: must be a single-line string without control characters` | write:a single object: a name with a line break |
 | chkName | 單筆:無孤立代理碼元(`chkOrmStr`) | `invalid mnes[i].name: must be a well-formed string without lone surrogates` | unit-write-input:a lone surrogate is rejected |
@@ -49,6 +49,7 @@
 | writeVtk | 多筆時輸出檔名不過長 | `invalid mnes[i].name: must give a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)` | unit-write-input:several meshes: the name with the mesh name added is too long |
 | writeVtk | 多筆時輸出檔不為既存資料夾 | `invalid mnes[i].name: must not match an existing folder` | write:in an array the output file name keeps dots |
 | writeVtk | 各輸出檔不同名(`getFileKey`) | `invalid mnes[i].name: must be unique among the output files` | write:two elements resolving to the same file;unit-fileOut:getFileKey;unit-write-input:names that are the same file on macOS、on Windows, names that are the same file |
+| writeVtk | 全部 mne 通過後,各輸出檔目前寫得出(`chkTar`;訊息為 `r.msg`,`Error` 帶 `code`) | `… must be in an existing folder`(`ENOENT`;上層為檔案者 `ENOTDIR`)、`… must be a file or not exist`(連結,`EINVAL`)、`… must not be read-only`(Windows,`EPERM`);參數名見 R-VTK-06 | unit-write-input:an output file that cannot be written as things are;unit-fileOut:chkTar |
 
 - **判準**:新增任何檢測站點須(1)先於 `bdw.create`/任何寫檔,(2)訊息不含輸入值,(3)有測試斷言訊息全文與「不開任何檔」,(4)為同步(R-VTK-11).
 
@@ -77,35 +78,42 @@
 
 ## R-VTK-06 fpOut
 
-- **規則**:`chkPath(fpOut, 'fpOut', { nonBlank: true })` 後立即 `fpAbs = path.resolve(fpOut)`,其後之資料夾、名稱、長度判定與暫存檔、取代皆用 `fpAbs`(分次解析者,其間工作目錄改變即檢測與寫入不同位置);尾分隔字元以原字串判(解析後即消失).wsemi 之受保護路徑判定(根、UNC 分享根、裝置路徑等全集)為其內部檔而非公開介面,故不自寫其全集,尚未涵蓋者由 R-VTK-07 之寫檔函數拒收.
+- **規則**:`chkPath(fpOut, 'fpOut', { nonBlank: true })` 後立即 `fpAbs = path.resolve(fpOut)`,其後之資料夾、名稱、長度判定與暫存檔、取代皆用 `fpAbs`(分次解析者,其間工作目錄改變即檢測與寫入不同位置);尾分隔字元以原字串判(解析後即消失).受保護路徑(根、UNC 分享根、裝置路徑等)不自寫判定,一律用 wsemi 之 `fsChkFileTargetCore`(`_fileOut.mjs` 之 `chkTar`,該檔唯一之站點),與寫檔函數同一判定.
+- **`chkTar` 之用法**:給 `{ fs, path, atomic: true, createParent: false, returnDetail: true }`;不建立、不修改任何項目.回傳之 `code` 為 `null` 者只看路徑文字即不可,有值者依目前之狀態而不可(值為寫入時將得之錯誤碼).`atomic: true` 不可省:未給者不分平台皆以 Windows 之規則判檔名,會拒收 POSIX 上合法之名稱與 `nul.txt` 等寫得出之名稱.
 - **寫檔函數只看路徑文字即拒收者,於入口先拒**(`_fileOut.mjs` 之 `chkFpWrite`,2026-12-31 起):wsemi 1.9.132 起,串流與改名函數於自己之入口拒收孤立代理碼元(各平台)、裝置路徑與具名管道、Windows 不接受之檔名字元.本套件不先檢測者,使用端看到的是 `invalid fp: …`、`invalid fpNew: …`,且檔名不合者(暫存檔名不帶該前綴而開得成)於寫完整份暫存檔後才失敗.
   - 次序:nonBlank → 尾分隔字元、既存資料夾 → winName(含上層資料夾名)→ 單筆之檔名長度 → `chkFpWrite`.排於 fpOut 各項之最後,使原已被拒收者之訊息不變;仍先於各 mne 之檢測.
   - 以 `fpAbs` 判而不以原字串判:以 `..` 消去之段含孤立代理碼元者寫得出,不拒.
-  - Windows:`chkPath` 之 `file`,檔名前加 `_` 再判.`file` 連 `nul.txt` 等帶副檔名之保留名亦拒收,而其寫得出(既有案釘住).
-  - 其他平台:只用 `wellFormed`.`chkPath` 之 `file` 不分平台皆以 Windows 之規則判檔名,會拒收該處合法之名稱(如含冒號者).
-  - 訊息:沿用 `chkPath` 之文字(V19),孤立代理碼元為 `invalid fpOut: must not contain a lone surrogate`,其餘為 `invalid fpOut: must be a file path`.
-- **已知限制**:POSIX 上檔名以 `\.` 或 `\..` 結尾者,wsemi 之改名函數把反斜線視為分隔字元而拒收,仍於寫完暫存檔後才失敗(訊息 `invalid fpNew: must be a file path`,為 `Error`);多筆時檔名另加 `_name` 而寫得出,故不於入口拒收.由讀碼推得,未於 POSIX 實測.
-- **盤點指令**:`Grep "path\.resolve\(" src` 命中 2 列(`writeVtk` 之 `fpAbs`、`getFpMulti` 對已為絕對之路徑);`Grep "chkPath\(" src` 命中 5 列(`chkName` 1、`writeVtk` 2、`chkFpWrite` 2).
-- **測試**:write 之 fpOut: invalid target is rejected before any file is created;unit-write-input 之 the working folder: a relative fpOut is the one of the call(子行程)、an existing folder reached through a missing folder、a lone surrogate in fpOut、on Windows, a file name with a character that is not allowed there、order of the checks of fpOut;unit-fileOut 之 chkFpWrite(含與改名函數本身逐一核對).
+  - Windows:取 `chkTar` 結果中 `code` 為 `null` 之部分.不可只用 `winName` 加 `wellFormed`:`winName` 只判各段之名稱,裝置路徑、具名管道與分享根皆會放行.也不用 `chkPath` 之 `file`:連 `nul.txt` 等寫得出之名稱亦拒收(既有案釘住).
+  - 其他平台:只用 `wellFormed`.檔名以 `\.` 結尾者為 `chkTar` 所拒,而多筆時檔名另加 `_name` 寫得出,故不於此處拒收(單筆者由下項之狀態檢測拒收).
+  - 訊息:沿用 wsemi 之文字(V19),孤立代理碼元為 `invalid fpOut: must not contain a lone surrogate`,其餘為 `invalid fpOut: must be a file path`.檔名含 Windows 不接受之字元者已由前一步之 `winName` 拒收(`must not contain a name with control characters or <>:"|?*`).
+- **依目前之狀態寫不出者,於寫檔前先拒**(`writeVtk` 之 `chkTar` 迴圈,2027-01-01 起):上層資料夾不存在或為檔案、輸出檔為連結、Windows 之唯讀檔.不先檢測者於開檔或取代時才失敗,其時已寫完整份暫存檔,多筆時前面各檔亦已寫出.
+  - 排於全部 mne 通過之後:此類不合只在原本開檔後才失敗者發生,排於最後即不改變原已被拒收者之訊息.
+  - 參數名:單筆或上層資料夾不合者為 `fpOut`(多筆之各輸出檔同一上層資料夾,其不合為 fpOut 之誤),其餘為 `mnes[i].name`.
+  - `Error` 帶 `code`,與不檢測而寫入時所得者同(上層為檔案者例外:`ENOTDIR`,寫入時 Windows 得 `ENOENT`).
+  - 上層資料夾以跟進連結判定(`fsIsFolder(…, { followLink: true })`):指向資料夾之連結可用,懸空者拒收.
+  - 檢測後至寫入之間狀態改變者,仍由 R-VTK-07 之寫檔函數拒收.
+- **已知限制**:POSIX 上檔名以 `\.` 或 `\..` 結尾之單筆輸出,因 wsemi 把反斜線視為分隔字元而拒收(`invalid fpOut: must be a file path`);多筆者檔名另加 `_name` 而寫得出.以 `path.posix` 替身與讀碼得知,未於 POSIX 實機驗證.
+- **盤點指令**:`Grep "path\.resolve\(" src` 命中 2 列(`writeVtk` 之 `fpAbs`、`getFpMulti` 對已為絕對之路徑);`Grep "chkPath\(" src` 命中 4 列(`chkName` 1、`writeVtk` 2、`chkFpWrite` 1);`Grep "fsChkFileTargetCore\(" src` 命中 1 列(`chkTar`);`Grep "chkTar\(" src` 命中 2 列(`chkFpWrite`、`writeVtk`).
+- **測試**:write 之 fpOut: invalid target is rejected before any file is created;unit-write-input 之 the working folder: a relative fpOut is the one of the call(子行程)、an existing folder reached through a missing folder、a lone surrogate in fpOut、a path segment of blanks only、on Windows, a file name with a character that is not allowed there, a device path and a pipe、order of the checks of fpOut、an output file that cannot be written as things are(上層不存在或為檔案、上層為連結、輸出檔為連結、唯讀、次序);unit-fileOut 之 chkFpWrite(含與改名函數本身逐一核對)、chkTar.
 
 ## R-VTK-07 整檔取代(不留半檔)
 
 - **規則**:`writeVtkCore(title, data, fpAbs)` 以串流寫入同資料夾(同磁碟)之暫存檔,檔名由 wsemi `genTmpFilePath('tmp', { fd, prefix: '<輸出檔名>.' })` 產生(前綴過長即截短,故輸出檔名達 255 字元亦寫得出;2026-12-24 前為「輸出檔名＋隨機碼」相接,219 字元起即開檔失敗);寫入階段之同步拋錯以 try/catch 接住,走同一條清理路徑(結束串流、等關閉、刪暫存檔、重拋該錯誤),`bdw.end()` 之 close 後才 `fsRenameFileSafe(tmp, fpAbs, { overwrite: true })`(暫存與取代用同一解析後路徑,fpOut 含 `..` 時不致以未解析路徑多建中間資料夾);串流失敗(`pm` reject)或 rename 失敗皆 `fsDeleteFileSafe(tmp)` 後原樣 throw 其錯誤。是否失敗以旗標 `bErr` 記,不以錯誤值判定(拋出之值可為 `null`、`undefined`,以值判定會把寫了一半之檔當成完成而取代目標)。文字每累積 `CHUNK`(1 MB)為一段才 `write` 一次(逐行寫入時每行各留一筆待寫紀錄)。文字恰於滿一段處結束時不得再寫(`bdw.write('')` 會使檔尾多一空行)。保留串流(不改為先組完整字串再 `fsWriteTextAtomic`):全樣本為 58 MB,更大網格會超過 V8 字串長度上限。
-- **背壓**(`put`,2026-12-31 起):每段寫入之前先 `await bdw.drain()` 等前一段寫出,待寫之量至多一段(1,048,576 字元加至多一行;最後一段亦先等前一段)。
+- **背壓**(`put`,2026-12-31 起):每段寫入之前先 `await bdw.drain()`:待寫之量達串流之緩衝上限(`writableHighWaterMark`)者等其全部寫出,未達者立即落定.故待寫之量至多為該上限加一段(一段為 1,048,576 字元加至多一行;最後一段亦先等)。上限為 Node 之預設值(依版本與平台為 16 KB 或 64 KB);應用程式以 `stream.setDefaultHighWaterMark` 調高者隨之增加:以慢寫入之替身實測(20 萬節點、全文 9.0 MB),上限為預設值、1、4、8 MB 者,待寫之量最多 1.0、1.0、4.0、8.0 MB.本套件不另設上限,依應用程式所設者。
   - 等候置於寫入之前而非之後:寫入後即等候者(`if (!bdw.write(…)) { await bdw.drain() }`),組成文字與寫出不能同時進行,磁碟較慢時耗時為兩者相加。實測每 1 MB 延後 10、60 毫秒之替身(10 萬節點),寫入後等候者為改前之 1.25、1.15 倍,寫入前等候者(現行)為 0.97、0.98 倍;本機磁碟 10、20、60 萬節點為 0.95、0.99、0.83 倍(皆為新舊交錯執行之中位數)。
   - `drain()` 之後仍 `await nextTurn()`(`setImmediate`),不可刪,兩個理由各有案釘住:①`write` 回 `true`(待寫量未達串流之上限)時 `drain()` 立即落定而不讓出,此上限由 wsemi 與 Node 決定,不在本套件;實測把上限調為 1 GB(20 萬節點),不讓出者計時器最久 229～296 毫秒得不到執行且待寫量累積至整份輸出(18.8 MB),讓出者 27～43 毫秒、2.0 MB(各三次)。②串流失敗時 `drain()` 先落定、`create` 之 Promise 後拒絕(實測差一個微任務),其後 `write` 不動作而回 `true`、`drain()` 立即落定:不讓出者看不到失敗,會多組成一段。
   - 先併成一段文字並放開各行,才等候前一段:等候期間仍留著逐行字串(每段上萬個)者,60 萬節點之行程記憶體增量為 157～165 MB(3 次,中位數 160),先併者 133～145 MB(10 次,中位數 144),改前為 120～151 MB(7 次,中位數 137)。此為記憶體之差別,寫出之內容相同,測試不釘。
   - 串流失敗即離開寫入迴圈(`bFail`,由 `create` 之 Promise 之拒絕設定),不再組成其餘內容;失敗當時已組成之下一段(至多一段)除外。離開後走同一條清理路徑,拋出之值為 `create` 之 Promise 之拒絕值。
-- **限制**:fpOut 為連結(符號連結、junction)或特殊項目時無法取代而 reject(wsemi `fsRenameFileSafe` 之規格;舊版會穿過連結寫入其指向之檔;本機以 junction 實測〔目標為資料夾之 junction 與懸空 junction 皆 reject、連結不動、無暫存檔;舊版對此二者亦 reject,故此二案為前後皆綠之失敗安全特性案〕,符號連結〔指向檔案〕因本機無建立權限未實測);多筆時各檔各自取代,I/O 失敗時先前已完成之檔保留(各檔皆完整);暫存檔刪除失敗(占用)時殘留不另報;目標檔之既有 ACL、硬連結關係不保留(新檔取代目錄項)。
-- **測試**:writing is all-or-nothing per file(成功無暫存檔、獨占鎖目標〔僅 Windows〕、junction 目標與懸空 junction 目標、寫入階段同步拋錯〔拋出值為 Error、null、undefined,各於第 1、2、末段;串流已關閉、舊檔不變、其後可再寫〕、分段寫入〔段數與每段後之讓出;段之界線:恰滿 1 MB、差 1 字元、全文恰為 1 MB〕、長檔名〔219、255 字元、中文 253 位元組〕、串流中途注入失敗〔須 reject 為注入之原因〕〔以替換 `fs.createWriteStream` 注入,不依賴磁碟寫滿〕、失敗後可再寫、驗證失敗不動既有目標);unit-write-input 之 a failed write rejects with an Error that has a code(含多段之檔遇資料夾不存在時無未處理之拒絕);unit-write-stream(以替換串流之 `fs` 與 `highWaterMark` 重現:扣住每次寫入 50 輪事件圈時待寫之量至多一段、串流從不要求等候時仍讓出、第 1 段／第 2 段／最後一次寫入得 `ENOSPC`、關閉得 `EIO`、開檔得 `EMFILE` 與真實之 `ENOENT`,各驗目標檔、暫存檔、`code`、未處理之拒絕與有無組成其餘內容)。
+- **限制**:fpOut 為連結(符號連結、junction)或特殊項目時無法取代,於寫檔前即 reject(R-VTK-06;檢測後才變成連結者由 wsemi `fsRenameFileSafe` 拒收;舊版會穿過連結寫入其指向之檔;本機以 junction 實測〔目標為資料夾之 junction 與懸空 junction 皆 reject、連結不動、無暫存檔〕,符號連結〔指向檔案〕因本機無建立權限未實測);多筆時各檔各自取代,I/O 失敗時先前已完成之檔保留(各檔皆完整);暫存檔刪除失敗(占用)時殘留不另報;目標檔之既有 ACL、硬連結關係不保留(新檔取代目錄項)。
+- **測試**:writing is all-or-nothing per file(成功無暫存檔、獨占鎖目標〔僅 Windows〕、junction 目標與懸空 junction 目標、寫入階段同步拋錯〔拋出值為 Error、null、undefined,各於第 1、2、末段;串流已關閉、舊檔不變、其後可再寫〕、分段寫入〔段數與每段後之讓出;段之界線:恰滿 1 MB、差 1 字元、全文恰為 1 MB〕、長檔名〔219、255 字元、中文 253 位元組〕、串流中途注入失敗〔須 reject 為注入之原因〕〔以替換 `fs.createWriteStream` 注入,不依賴磁碟寫滿〕、失敗後可再寫、驗證失敗不動既有目標);unit-write-input 之 a failed write rejects with an Error that has a code(含多段之檔遇資料夾不存在時無未處理之拒絕);unit-write-stream(以替換串流之 `fs` 與 `highWaterMark` 重現:扣住每次寫入 50 輪事件圈時待寫之量不累積、以 `stream.setDefaultHighWaterMark` 調高上限者至多為該上限加一段、串流從不要求等候時仍讓出、第 1 段／第 2 段／最後一次寫入得 `ENOSPC`、關閉得 `EIO`、開檔得 `EMFILE` 與真實之 `ENOENT`,各驗目標檔、暫存檔、`code`、未處理之拒絕與有無組成其餘內容)。
 - **盤點指令**(以錯誤值判定成敗者):`Grep "if \((err|e|r\.error)" src` 命中 1 列(`fsRenameFileSafe` 之 `r.error`;該函數之 `error` 恆為真值,無虞)。
 
 ## R-VTK-08 錯誤訊息
 
 - 拋出之值一律為 `Error`:wsemi 之 fs 系函數引數無效時之 `error` 為字串,`writeVtkCore` 取代目標之站點轉為同訊息之 `Error`;已為 `Error` 者原樣拋出(保留 `code` 與訊息).不用 `chkFsResult`:它一律以呼叫端給定之訊息另建 `Error`,會把既有之 `operation failed (code EPERM)` 等訊息換掉,且判讀字串之原因須改讀 `reason`.寫法同 w-mesh-tecplot.
 - 檢測失敗以 `Error` reject,訊息只含參數名(如 `mnes[1].nodes[3].x`)、索引與種類,不含輸入值(K9),格式依 V19;有範圍者訊息寫出範圍.
-- I/O 失敗時 reject wsemi fs 系函數所回報之錯誤:帶 `code` 之 `Error`(如 `ENOENT`、`EPERM`),訊息不帶路徑.輸入資料之存取器所拋之值原樣 reject(使用端自己之值,可非 `Error`).
-- **盤點指令**:`Grep "is not an effective" src` 應為 0 列;`Grep "throw (err|r\.error)" src` 命中 2 列(`throw err`:`create` 之 Promise 之拒絕值〔wsemi 1.9.132 起恆為 `Error`〕或寫入階段同步拋出之值;`throw r.error instanceof Error ? …`).
+- I/O 失敗時 reject wsemi fs 系函數所回報之錯誤:帶 `code` 之 `Error`(如 `ENOSPC`、`EPERM`),訊息不帶路徑.輸入資料之存取器所拋之值原樣 reject(使用端自己之值,可非 `Error`).
+- **盤點指令**:`Grep "is not an effective" src` 應為 0 列;`Grep "throw (err|r\.error)" src` 命中 3 列(`writeVtkCore` 之 `throw err`:`create` 之 Promise 之拒絕值〔wsemi 1.9.132 起恆為 `Error`〕或寫入階段同步拋出之值;`throw r.error instanceof Error ? …`;`writeVtk` 之 `throw err`:狀態檢測所建之 `Error`,帶 `code`).
 - **測試**:各檢測案皆斷言訊息全文;I/O 之型別與 `code` 見 unit-write-input 之 a failed write rejects with an Error that has a code、unit-write-stream 之 what replacing the target reports is always given as an Error.
 
 ## R-VTK-09 readVtk

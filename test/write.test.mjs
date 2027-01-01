@@ -1049,7 +1049,7 @@ describe('write', function() {
                 this.skip() //無法建立連結之環境
             }
             try {
-                fs.rmdirSync(fdSub) //連結之目標已不存在: 非資料夾, 不被fpOut檢測擋下, 由取代暫存檔時拒收連結
+                fs.rmdirSync(fdSub) //連結之目標已不存在: 非資料夾, 於寫檔前以輸出檔目前之狀態(為連結)拒收
                 assert.ok(!fs.existsSync(fp), 'the dangling link points to nothing')
                 await assert.rejects(wmv.writeVtk(mkMne('mesh'), fp))
                 assert.ok(fs.lstatSync(fp).isSymbolicLink(), 'the link should remain')

@@ -65,7 +65,7 @@ import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsBuildWriteStreamText from 'wsemi/src/fsBuildWriteStreamText.mjs'
-import { getFpMulti, isNameTooLong, chkFpWrite, getFileKey } from './_fileOut.mjs'
+import { getFpMulti, isNameTooLong, chkTar, chkFpWrite, getFileKey } from './_fileOut.mjs'
 
 
 //每個元素(cell)使用之節點數, 元素型態12為6面體(VTK_HEXAHEDRON)
@@ -82,7 +82,7 @@ let INT_MIN = -2147483648
 let INT_MAX = 2147483647
 let FLOAT_MAX = 3.4028234663852886e38
 
-//每累積此字元數才寫入串流一次(一段), 亦為待寫內容之上限(加至多一行)
+//每累積此字元數(加至多一行)才寫入串流一次(一段)
 let CHUNK = 1024 * 1024
 
 
@@ -325,7 +325,8 @@ async function writeVtkCore(title, data, fpAbs) {
         bFail = true
     })
 
-    //put, 寫入一段文字, 前一段寫出後才寫入, 故待寫之內容至多一段; 回傳可否續寫, 串流已失敗者為false(其write不動作亦不拋錯)
+    //put, 寫入一段文字, 待寫之量達串流之緩衝上限時先等其寫出, 故待寫之內容至多為該上限加一段; 回傳可否續寫, 串流已失敗者為false(其write不動作亦不拋錯)
+    //  緩衝上限為Node之預設值(依版本與平台為16 KB或64 KB, 皆小於一段, 故每段皆等前一段寫出), 應用程式以stream.setDefaultHighWaterMark調高者待寫之量隨之增加
     //  於寫入之前(而非之後)等候, 使組成下一段與寫出前一段同時進行: 寫入後即等候者, 磁碟較慢時耗時為兩者相加
     //  drain於不須等候時(前次write回true, 待寫量未達串流之上限)立即落定, 故另讓出事件圈: ①否則組成全部內容期間, 計時器與其他工作皆得不到執行 ②串流失敗時drain之落定早於pm之拒絕, 讓出之後才看得到bFail
     let put = async (c) => {
@@ -402,14 +403,15 @@ async function writeVtkCore(title, data, fpAbs) {
  *
  * 全部檢測先於開檔，無效即throw Error(reject)，不建立任何檔案，錯誤訊息只帶參數名、索引與種類，不回顯輸入值。檢測依下列次序，回報最先遇到者：
  * (1)mnes須為非空物件或非空陣列，訊息'invalid mnes: must be a non-empty object or array'
- * (2)fpOut須為非空且非純空白字串、不含NUL，解析後不得為既存資料夾，亦不得以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a non-blank string'、'invalid fpOut: must be a file path'；Windows上路徑之任一段名稱以點或半形空白結尾、或為不帶副檔名之保留名(如nul)時，訊息'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'；輸入單個物件時檔名不得過長(Windows為255個UTF-16碼元，其他平台為255個UTF-8位元組)，訊息'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'；不得含孤立之代理碼元(系統會改寫該字元，寫出之檔名即與給定者不同)，訊息'invalid fpOut: must not contain a lone surrogate'；Windows上不得為裝置路徑與具名管道，檔名不得含控制字元與&lt;>:"|?*，訊息'invalid fpOut: must be a file path'，上層資料夾名稱含此類字元者訊息'invalid fpOut: must not contain a parent folder name with control characters or &lt;>:"|?*'
- * (3)其後各mne依序檢測name、nodes、eles與輸出檔，全部mne通過後才開始寫檔
+ * (2)fpOut須為非空且非純空白字串、不含NUL，解析後不得為既存資料夾，亦不得以'/'、'\'結尾，訊息'invalid fpOut: must be a non-empty string'、'invalid fpOut: must not contain a NUL character'、'invalid fpOut: must be a non-blank string'、'invalid fpOut: must be a file path'；路徑之任一段不得為純空白(如'out/ /a.vtk')，訊息'invalid fpOut: must not contain a blank path segment'；Windows上路徑之任一段名稱以點或半形空白結尾、或為不帶副檔名之保留名(如nul)時，訊息'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'；輸入單個物件時檔名不得過長(Windows為255個UTF-16碼元，其他平台為255個UTF-8位元組)，訊息'invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'；不得含孤立之代理碼元(系統會改寫該字元，寫出之檔名即與給定者不同)，訊息'invalid fpOut: must not contain a lone surrogate'；Windows上不得為裝置路徑、具名管道與網路分享之根，訊息'invalid fpOut: must be a file path'；Windows上檔名不得含控制字元與&lt;>:"|?*，訊息'invalid fpOut: must not contain a name with control characters or &lt;>:"|?*'，上層資料夾名稱含此類字元者訊息'invalid fpOut: must not contain a parent folder name with control characters or &lt;>:"|?*'
+ * (3)其後各mne依序檢測name、nodes、eles與輸出檔，全部mne通過後再檢測各輸出檔目前能否寫出，皆通過才開始寫檔
  * (4)name缺漏、為空字串或非字串時，改用mnes內1開頭之序號字串(如第2個為'2')；輸入單個物件(或陣列只有1個物件)時，name只寫入標題列，不得含控制字元(含換行)與孤立之代理碼元，訊息'invalid mnes[i].name: must be a single-line string without control characters'、'invalid mnes[i].name: must be a well-formed string without lone surrogates'；輸入多個物件時，name用於輸出檔名，須為單一檔名(不含路徑分隔字元、'.'與'..'、控制字元與&lt;>:"|?*，結尾非點或空白，非Windows保留裝置名，同wsemi之chkPath之segment規則)，訊息'invalid mnes[i].name: must be a single file or folder name (...)'(含NUL字元者為'invalid mnes[i].name: must not contain a NUL character')
  * (5)nodes與eles須為非空陣列，訊息'invalid mnes[i].nodes: must be a non-empty array'、'invalid mnes[i].eles: must be a non-empty array'
  * (6)各node之x、y、z須為有效數字(數字或十進位數字字串，去頭尾空白後轉為數字再寫出；缺漏、null、NaN、Infinity、非數字字串、布林、物件等無效，缺漏不以0取代)，訊息'invalid mnes[i].nodes[j].x: must be a valid number'；檔案宣告座標為32位元浮點，絕對值超過其最大值者無效，訊息'invalid mnes[i].nodes[j].x: must be a number from -3.4028234663852886e+38 to 3.4028234663852886e+38'(精度高於32位元浮點者照寫原數字)
  * (7)各node之mat、type缺漏(undefined)時寫入0，有給則須為整數(整數字串轉為整數再寫出)，訊息'invalid mnes[i].nodes[j].mat: must be an integer'；檔案宣告兩者為32位元有號整數，超出範圍者無效，訊息'invalid mnes[i].nodes[j].mat: must be an integer from -2147483648 to 2147483647'
  * (8)各ele之nodes須為8個節點編號之陣列(缺漏或個數不符無效)，各節點編號須為1至節點數之整數(整數字串亦可)，訊息'invalid mnes[i].eles[j].nodes: must be an array of 8 node numbers'、'invalid mnes[i].eles[j].nodes[k]: must be a node number (an integer from 1 to the number of nodes)'
  * (9)輸入多個物件時，各輸出檔之檔名不得過長(上限同fpOut)，訊息'invalid mnes[i].name: must give a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)'；不得為既存資料夾，訊息'invalid mnes[i].name: must not match an existing folder'；各輸出檔不得為同一檔(Windows不分大小寫，macOS不分大小寫與Unicode正規化形式)，訊息'invalid mnes[i].name: must be unique among the output files'
+ * (10)各輸出檔依目前之狀態能否寫出，不能者不建立任何檔案，reject之Error另帶code：上層資料夾須存在，訊息'invalid fpOut: must be in an existing folder'(code為'ENOENT'，上層為檔案者為'ENOTDIR')；輸出檔不得為連結(符號連結、junction)，訊息'invalid fpOut: must be a file or not exist'(code為'EINVAL')；Windows上不得為唯讀檔，訊息'invalid fpOut: must not be read-only'(code為'EPERM')；輸入多個物件時，後二者之參數名為該筆之'mnes[i].name'
  *
  * 全部檢測、fpOut轉為絕對路徑與資料之複製，皆於呼叫當下同步完成：呼叫後再改動mnes之內容或改變工作目錄，不影響寫出之內容與位置
  *
@@ -417,11 +419,11 @@ async function writeVtkCore(title, data, fpAbs) {
  *
  * 標題列(檔案第2行)寫入name，VTK舊格式之標題列連同換行至多256，故name超過255個UTF-8位元組者截短後寫入(不拆開字元)，不影響輸出檔名
  *
- * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名以輸出檔名起首〔過長者截短，含暫存檔名不接受之字元&lt;>:"|?*與反斜線者不帶此前綴〕，副檔名為.tmp)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案；故fpOut為連結(符號連結、junction)時無法取代，會reject。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
+ * 各檔皆為整檔取代：先寫入同資料夾之暫存檔(檔名以輸出檔名起首〔過長者截短，含暫存檔名不接受之字元&lt;>:"|?*與反斜線者不帶此前綴〕，副檔名為.tmp)，完整寫完並關閉後才以rename取代目標檔，寫入失敗或取代失敗則刪除暫存檔，目標檔維持原狀(原有內容或不存在)，不留半份檔案。輸入多個物件時各檔各自取代，I/O失敗時先前已完成之檔會保留
  *
- * 寫入(I/O)失敗時reject帶code之Error(wsemi之fs系函數所回報，如code為'ENOENT'、'EPERM')，訊息不帶輸入值；檢測失敗時reject Error；輸入資料之存取器(getter)拋錯時，以其所拋之值原樣reject
+ * 寫入(I/O)失敗時reject帶code之Error(wsemi之fs系函數所回報，如磁碟已滿為'ENOSPC'，輸出檔被占用為'EPERM')，訊息不帶輸入值；檢測失敗時reject Error(只有(10)帶code)；輸入資料之存取器(getter)拋錯時，以其所拋之值原樣reject
  *
- * 文字每滿約1 MB寫入一次，前一段寫出後才寫入下一段，故尚未寫出之文字至多一段，不因磁碟較慢而累積；每段之間讓出事件圈，寫出期間計時器與其他工作照常執行；寫入失敗後不再組成其餘內容
+ * 文字每滿約1 MB為一段寫入一次，待寫之文字達串流之緩衝上限時，先等其寫出才寫入下一段，故尚未寫出之文字至多為該上限加一段，不因磁碟較慢而累積；該上限為Node之預設值(依版本與平台為16 KB或64 KB)，應用程式以stream.setDefaultHighWaterMark調高者隨之增加；每段之間讓出事件圈，寫出期間計時器與其他工作照常執行；寫入失敗後不再組成其餘內容
  *
  * @param {Object|Array} mnes 輸入數據物件或陣列，輸入物件須包含name(選填)、nodes、eles，nodes各元素為{x,y,z,mat,type}，eles各元素為{nodes}(8個節點編號，1開頭)，輸入陣列時則各元素為物件(name、nodes、eles)
  * @param {String} fpOut 輸入儲存檔案位置字串，相對路徑以呼叫當下之工作目錄解析
@@ -477,7 +479,7 @@ async function writeVtk(mnes, fpOut) {
         throw new Error(`invalid fpOut: must have a file name within 255 characters (Windows) or 255 UTF-8 bytes (other systems)`)
     }
 
-    //check fpOut, 寫檔函數只看路徑文字即拒收者: 不檢測則其訊息之參數名非fpOut, 且檔名不合者於寫完整份暫存檔後才失敗; 排於最後, 使原已被拒收者之訊息不變
+    //check fpOut, 只看路徑文字即不可寫出者: 不檢測則其訊息之參數名非fpOut, 且檔名不合者於寫完整份暫存檔後才失敗; 排於最後, 使原已被拒收者之訊息不變
     msg = chkFpWrite(fpAbs, 'fpOut', process.platform)
     if (msg !== '') {
         throw new Error(msg)
@@ -524,6 +526,20 @@ async function writeVtk(mnes, fpOut) {
         plans.push({ title, data, fp })
     }
 
+    //check, 各輸出檔依目前之狀態能否寫出(連結、上層資料夾不存在、Windows之唯讀檔等): 不檢測亦會於開檔或取代時失敗, 惟已寫完整份暫存檔, 多筆時前面各檔亦已寫出; 排於全部檢測之後, 使原已被拒收者之訊息不變
+    //  多筆時各輸出檔同一上層資料夾, 其不合者為fpOut之誤, 其餘為該筆name所得檔名之誤
+    let bFd = fsIsFolder(path.dirname(fpAbs), { followLink: true })
+    for (let i = 0; i &lt; n; i++) {
+        let r = chkTar(plans[i].fp, n === 1 || !bFd ? 'fpOut' : `mnes[${i}].name`, path)
+        if (r.msg !== '') {
+            let err = new Error(r.msg)
+            if (r.code !== null) {
+                err.code = r.code //同寫入時失敗之錯誤碼, 呼叫端仍可依code判斷
+            }
+            throw err
+        }
+    }
+
     //pmSeries
     await pmSeries(plans, async(plan) => {
         await writeVtkCore(plan.title, plan.data, plan.fp)
@@ -564,7 +580,7 @@ export default WMeshVtk
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 19:00:47 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Jan 02 2027 01:02:49 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
